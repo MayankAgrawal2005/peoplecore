@@ -49,7 +49,6 @@ export default function LoginPage() {
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Unable to sign in. Please try again.';
       setErrorMsg(msg);
-      toast.error(msg);
     } finally {
       setSubmitting(false);
     }

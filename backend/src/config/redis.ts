@@ -5,6 +5,21 @@ import { logger } from './logger';
 let redisClient: Redis | null = null;
 let redisAvailable = false;
 
+export function createBullMQConnection(): Redis | null {
+  try {
+    const isTls = env.REDIS_URL.startsWith('rediss://');
+    return new Redis(env.REDIS_URL, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+      lazyConnect: true,
+      tls: isTls ? { rejectUnauthorized: true } : undefined,
+    });
+  } catch (err) {
+    logger.warn({ err }, 'Failed to create BullMQ Redis connection');
+    return null;
+  }
+}
+
 export function getRedisClient(): Redis | null {
   if (redisClient) return redisClient;
 

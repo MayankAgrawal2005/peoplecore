@@ -37,6 +37,15 @@ async function rawFetch(path: string, init: RequestInit = {}): Promise<Response>
   });
 }
 
+function defaultErrorMessage(status: number): string {
+  if (status === 401) return 'Authentication required. Please sign in again.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'The requested resource could not be found.';
+  if (status === 429) return 'Too many requests. Please wait a moment and try again.';
+  if (status >= 500) return 'The server is temporarily unavailable. Please try again in a moment.';
+  return 'Unable to complete your request. Please check your input and try again.';
+}
+
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res = await rawFetch(path, init);
 
@@ -57,7 +66,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw new ApiError(
       res.status,
       errData.error?.code || 'REQUEST_FAILED',
-      errData.error?.message || `Request failed (${res.status})`,
+      errData.error?.message || defaultErrorMessage(res.status),
       errData.error?.requestId
     );
   }

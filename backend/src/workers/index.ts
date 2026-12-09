@@ -1,7 +1,7 @@
 import { Worker, Queue } from 'bullmq';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
-import { getRedisClient } from '../config/redis';
+import { createBullMQConnection } from '../config/redis';
 import { prisma } from '../config/prisma';
 import { processPendingOutboxEvents } from '../services/outbox.service';
 
@@ -13,13 +13,13 @@ export async function startWorker(): Promise<void> {
     return;
   }
 
-  const connection = getRedisClient();
+  const connection = createBullMQConnection();
   if (!connection) {
     logger.warn('Redis unavailable; running outbox poller in database-only fallback mode');
   } else {
     try {
       await connection.connect();
-      const queue = new Queue(QUEUE_NAME, { connection });
+      const queue = new Queue(QUEUE_NAME, { connection, prefix: env.REDIS_KEY_PREFIX });
       const worker = new Worker(
         QUEUE_NAME,
         async (job) => {
@@ -52,7 +52,7 @@ export async function startWorker(): Promise<void> {
             throw err;
           }
         },
-        { connection, concurrency: 2 }
+        { connection, prefix: env.REDIS_KEY_PREFIX, concurrency: 2 }
       );
 
       worker.on('failed', (job, err) => {
