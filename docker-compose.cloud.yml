@@ -1,0 +1,48 @@
+services:
+  python:
+    build:
+      context: ./python
+      dockerfile: Dockerfile
+    env_file:
+      - ./python/.env
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    networks:
+      - peoplecore-cloud-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./backend/.env
+    environment:
+      PYTHON_SERVICE_URL: http://python:8000
+    ports:
+      - "4000:4000"
+    depends_on:
+      - python
+    restart: unless-stopped
+    networks:
+      - peoplecore-cloud-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    env_file:
+      - ./frontend/.env
+    environment:
+      BACKEND_URL: http://backend:4000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - peoplecore-cloud-net
+
+networks:
+  peoplecore-cloud-net:
+    driver: bridge

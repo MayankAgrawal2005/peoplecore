@@ -1,0 +1,111 @@
+services:
+  postgres-test:
+    image: pgvector/pgvector:pg16
+    container_name: peoplecore-postgres-test
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: peoplecore_test
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d peoplecore_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - peoplecore-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: peoplecore-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - peoplecore-net
+
+  python:
+    build:
+      context: ./python
+      dockerfile: Dockerfile
+    container_name: peoplecore-python
+    env_file:
+      - ./python/.env
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - peoplecore-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: peoplecore-backend
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379
+      PYTHON_SERVICE_URL: http://python:8000
+      FRONTEND_URL: http://localhost:3000
+      APP_URL: http://localhost:3000
+    ports:
+      - "4000:4000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      python:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - peoplecore-net
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: peoplecore-worker
+    command: ["node", "dist/workers/index.js"]
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379
+      PYTHON_SERVICE_URL: http://python:8000
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - peoplecore-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: peoplecore-frontend
+    env_file:
+      - ./frontend/.env
+    environment:
+      BACKEND_URL: http://backend:4000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - peoplecore-net
+
+networks:
+  peoplecore-net:
+    driver: bridge
