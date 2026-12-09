@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { notifyError, notifySuccess } from '@/lib/notify';
 import { Bot, Check, Send, Sparkles, X } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 
@@ -59,7 +59,7 @@ export function AIAssistantPanel() {
       ]);
       setQuery('');
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'AI request failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'AI request failed'),
   });
 
   const proposeMutation = useMutation({
@@ -72,7 +72,7 @@ export function AIAssistantPanel() {
       setProposal(res);
       setAgentPrompt('');
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Agent proposal failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Agent proposal failed'),
   });
 
   const confirmMutation = useMutation({
@@ -82,10 +82,10 @@ export function AIAssistantPanel() {
         body: JSON.stringify({ approvalId: proposal?.approvalId, confirm }),
       }),
     onSuccess: (_, confirmed) => {
-      toast.success(confirmed ? 'Leave request submitted for approval!' : 'Proposal cancelled.');
+      notifySuccess(confirmed ? 'Leave request submitted for approval!' : 'Proposal cancelled.');
       setProposal(null);
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Confirmation failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Confirmation failed'),
   });
 
   return (

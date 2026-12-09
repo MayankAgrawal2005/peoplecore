@@ -1,4 +1,20 @@
 import { test, expect } from '@playwright/test';
+import fs from 'fs';
+import path from 'path';
+
+function getSeedPassword(): string {
+  if (process.env.SEED_PASSWORD) return process.env.SEED_PASSWORD;
+  const envPath = path.resolve(__dirname, '../../../backend/.env');
+  if (fs.existsSync(envPath)) {
+    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+    for (const l of lines) {
+      if (l.startsWith('SEED_PASSWORD=')) {
+        return l.split('=', 2)[1].trim().replace(/^["']|["']$/g, '');
+      }
+    }
+  }
+  return '12345678';
+}
 
 const VIEWPORTS = [
   { name: 'mobile', width: 390, height: 844 },
@@ -6,16 +22,88 @@ const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
 ];
 
+const ARTIFACT_DIR = 'C:/Users/agraw/.gemini/antigravity/brain/3bfdbada-c219-4178-849f-8066c2706b7a';
+
 for (const vp of VIEWPORTS) {
   test(`landing and login pages render without horizontal overflow at ${vp.name} (${vp.width}px)`, async ({ page }) => {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.goto('/');
-    await expect(page.getByText('PeopleCore')).toBeVisible();
+    await expect(page.getByText('Workforce Operations')).toBeVisible();
+    if (vp.width === 1440) {
+      await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-landing.png` });
+    }
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(overflow).toBe(false);
 
     await page.goto('/login');
     await expect(page.getByRole('heading', { name: /Sign in/i })).toBeVisible();
+    if (vp.width === 1440) {
+      await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-login.png` });
+    }
   });
 }
+
+test('invalid login shows 2s auto-dismissing toast without permanent banner', async ({ page }) => {
+  await page.goto('/login');
+  await page.fill('#email', 'employee@demo.peoplecore.example');
+  await page.fill('#password', 'wrong-password-123');
+  await page.click('button[type="submit"]');
+
+  const toast = page.getByText('Incorrect email or password.');
+  await expect(toast).toBeVisible({ timeout: 5000 });
+  // Auto-dismiss after ~2000ms
+  await expect(toast).toBeHidden({ timeout: 4500 });
+});
+
+test('Super Admin dashboard renders TechGini and all real modules without placeholders', async ({ page }) => {
+  const pw = getSeedPassword();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/login');
+  await page.fill('#email', 'superadmin@peoplecore.example');
+  await page.fill('#password', pw);
+  await page.click('button[type="submit"]');
+
+  await page.waitForURL('**/dashboard/super-admin', { timeout: 15000 });
+  await expect(page.getByText('Platform Command Center')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Organizations' }).click();
+  await expect(page.getByText('TechGini')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText('DemoCorp Technologies')).toBeVisible();
+  await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-super-admin-orgs.png` });
+
+  for (const tabName of ['Platform Users', 'Integrations', 'Background Jobs', 'Audit Logs', 'System Health', 'AI Operations']) {
+    await page.getByRole('button', { name: tabName }).click();
+    await expect(page.getByText(/Operational telemetry view/i)).toHaveCount(0);
+  }
+});
+
+test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real data', async ({ page }) => {
+  const pw = getSeedPassword();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  const checks: Array<{ email: string; urlPart: string; expectedText: string }> = [
+    { email: 'admin@demo.peoplecore.example', urlPart: '/dashboard/company-admin', expectedText: 'Company Setup Checklist' },
+    { email: 'hr@demo.peoplecore.example', urlPart: '/dashboard/hr', expectedText: 'Total Headcount' },
+    { email: 'manager@demo.peoplecore.example', urlPart: '/dashboard/manager', expectedText: 'Team Leave Approvals' },
+    { email: 'payroll@demo.peoplecore.example', urlPart: '/dashboard/payroll', expectedText: 'Payroll Runs (Decimal Engine)' },
+    { email: 'employee@demo.peoplecore.example', urlPart: '/dashboard/employee', expectedText: 'Daily Attendance Punch' },
+  ];
+
+  for (const c of checks) {
+    await page.goto('/login');
+    await page.fill('#email', c.email);
+    await page.fill('#password', pw);
+    await page.click('button[type="submit"]');
+    await page.waitForURL(`**${c.urlPart}`, { timeout: 15000 });
+    await expect(page.getByText(c.expectedText)).toBeVisible({ timeout: 10000 });
+    if (c.urlPart === '/dashboard/company-admin') {
+      await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-company-admin.png` });
+    }
+    if (c.urlPart === '/dashboard/employee') {
+      await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-employee.png` });
+    }
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await page.waitForURL('**/login', { timeout: 10000 });
+  }
+});

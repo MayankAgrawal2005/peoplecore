@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { notifyError, notifySuccess } from '@/lib/notify';
 import { Calculator, CheckCircle, FileDown, Plus, Send } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 
@@ -35,10 +35,10 @@ export function PayrollPanel({ canApprove = false }: { canApprove?: boolean }) {
         body: JSON.stringify({ year, month }),
       }),
     onSuccess: () => {
-      toast.success('Payroll period initialized');
+      notifySuccess('Payroll period initialized');
       void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Failed to create run'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Failed to create run'),
   });
 
   const runAction = useMutation({
@@ -59,13 +59,13 @@ export function PayrollPanel({ canApprove = false }: { canApprove?: boolean }) {
         a.download = `${res.export.exportReference}.csv`;
         a.click();
         URL.revokeObjectURL(url);
-        toast.success('Simulated bank-file CSV exported');
+        notifySuccess('Simulated bank-file CSV exported');
       } else {
-        toast.success('Payroll status updated');
+        notifySuccess('Payroll status updated');
       }
       void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Action failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Action failed'),
   });
 
   const runs = data?.runs ?? [];

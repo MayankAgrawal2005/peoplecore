@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { notifyError, notifySuccess } from '@/lib/notify';
+import { StatusBadge } from '@/components/ui/DesignSystem';
 import { apiRequest, ApiError } from '@/lib/api';
 
 interface LeaveType {
@@ -64,12 +65,12 @@ export function LeavePanel({ canApprove = false }: { canApprove?: boolean }) {
         }),
       }),
     onSuccess: () => {
-      toast.success('Leave request submitted');
+      notifySuccess('Leave request submitted');
       setReason('');
       void qc.invalidateQueries({ queryKey: ['leave-requests'] });
       void qc.invalidateQueries({ queryKey: ['leave-balances'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Unable to apply'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to apply'),
   });
 
   const reviewMutation = useMutation({
@@ -79,20 +80,20 @@ export function LeavePanel({ canApprove = false }: { canApprove?: boolean }) {
         body: JSON.stringify({ decision }),
       }),
     onSuccess: () => {
-      toast.success('Leave request updated');
+      notifySuccess('Leave request updated');
       void qc.invalidateQueries({ queryKey: ['leave-requests'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Review failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Review failed'),
   });
 
   const cancelMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/leave/requests/${id}/cancel`, { method: 'POST' }),
     onSuccess: () => {
-      toast.success('Leave request cancelled');
+      notifySuccess('Leave request cancelled');
       void qc.invalidateQueries({ queryKey: ['leave-requests'] });
       void qc.invalidateQueries({ queryKey: ['leave-balances'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Cancel failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Cancel failed'),
   });
 
   const types = typesData?.types ?? [];

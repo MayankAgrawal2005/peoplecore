@@ -130,7 +130,13 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       <ThemeContext.Provider value={{ theme, toggleTheme }}>
         <AuthContext.Provider value={{ user, organization, isLoading, refreshAuth, logout }}>
           {children}
-          <Toaster richColors position="top-right" />
+          <Toaster
+            richColors
+            position="top-right"
+            duration={2000}
+            visibleToasts={3}
+            toastOptions={{ duration: 2000 }}
+          />
         </AuthContext.Provider>
       </ThemeContext.Provider>
     </QueryClientProvider>

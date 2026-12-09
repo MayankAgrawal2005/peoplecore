@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { notifyError, notifySuccess } from '@/lib/notify';
 import { FileText, Upload } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 
@@ -36,12 +36,12 @@ export function DocumentsPanel() {
       return apiRequest('/documents/upload', { method: 'POST', body: fd });
     },
     onSuccess: () => {
-      toast.success('Document uploaded securely');
+      notifySuccess('Document uploaded securely');
       setTitle('');
       setFile(null);
       void qc.invalidateQueries({ queryKey: ['documents'] });
     },
-    onError: (err) => toast.error(err instanceof ApiError ? err.message : 'Upload failed'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Upload failed'),
   });
 
   const documents = data?.documents ?? [];

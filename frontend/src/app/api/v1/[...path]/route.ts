@@ -11,6 +11,7 @@ const HOP_BY_HOP = new Set([
   'upgrade',
   'host',
   'content-length',
+  'content-encoding',
 ]);
 
 async function proxyRequest(

@@ -5,6 +5,7 @@ import {
   Award,
   BarChart3,
   CalendarCheck,
+  ClipboardList,
   Clock,
   FileText,
   LayoutDashboard,
@@ -19,17 +20,20 @@ import { AttendancePanel } from '@/features/AttendancePanel';
 import { LeavePanel } from '@/features/LeavePanel';
 import { DocumentsPanel } from '@/features/DocumentsPanel';
 import { AnalyticsPanel } from '@/features/AnalyticsPanel';
+import { PerformancePanel } from '@/features/PerformancePanel';
+import { OffboardingPanel, OnboardingPanel } from '@/features/OnboardingOffboardingPanel';
 
 const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'employees', label: 'Employees', icon: Users },
-  { id: 'invitations', label: 'Invitations', icon: Mail },
+  { id: 'invitations', label: 'Invite Employees', icon: Mail },
+  { id: 'onboarding', label: 'Onboarding', icon: ClipboardList },
   { id: 'attendance', label: 'Attendance', icon: Clock },
   { id: 'leave', label: 'Leave Administration', icon: CalendarCheck },
-  { id: 'documents', label: 'Documents', icon: FileText },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'performance', label: 'Performance', icon: Award },
+  { id: 'documents', label: 'Documents', icon: FileText },
   { id: 'offboarding', label: 'Offboarding', icon: UserMinus },
+  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
 export default function HRDashboard() {
@@ -46,15 +50,13 @@ export default function HRDashboard() {
       {tab === 'overview' && <AnalyticsPanel />}
       {tab === 'employees' && <DirectoryPanel />}
       {tab === 'invitations' && <InvitationsPanel allowStaffRoles={false} />}
-      {tab === 'attendance' && <AttendancePanel showAll />}
+      {tab === 'onboarding' && <OnboardingPanel isHr />}
+      {tab === 'attendance' && <AttendancePanel showAll canApproveCorrections />}
       {tab === 'leave' && <LeavePanel canApprove />}
+      {tab === 'performance' && <PerformancePanel mode="HR" />}
       {tab === 'documents' && <DocumentsPanel />}
+      {tab === 'offboarding' && <OffboardingPanel isHr />}
       {tab === 'analytics' && <AnalyticsPanel />}
-      {!['overview', 'employees', 'invitations', 'attendance', 'leave', 'documents', 'analytics'].includes(tab) && (
-        <div className="rounded-2xl border bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-secondary)]">
-          HR {tab} module connected to `/api/v1/{tab}`.
-        </div>
-      )}
     </DashboardShell>
   );
 }
