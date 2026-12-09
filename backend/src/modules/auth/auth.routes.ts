@@ -22,6 +22,7 @@ import { ROLE_PERMISSION_MATRIX } from '../../security/permissions';
 import { requireAuth } from '../../middleware/auth';
 import { issueCsrfCookie } from '../../middleware/csrf';
 import { recordAudit } from '../../services/audit.service';
+import { allocateNextEmployeeCode, generateUniqueOrgPrefix } from '../../services/employeeCode.service';
 import { buildEmailTemplate, sendTransactionalEmail } from '../../integrations/brevo';
 
 export const authRouter = Router();
@@ -148,6 +149,7 @@ authRouter.post('/register-company', authLimiter, async (req: Request, res: Resp
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
     const created = await prisma.$transaction(async (tx) => {
+      const prefix = await generateUniqueOrgPrefix(tx, input.companyName.trim());
       const org = await tx.organization.create({
         data: {
           name: input.companyName.trim(),
@@ -156,6 +158,7 @@ authRouter.post('/register-company', authLimiter, async (req: Request, res: Resp
           companySize: input.companySize?.trim() ?? null,
           country: input.country,
           timezone: input.timezone,
+          employeeCodePrefix: prefix,
           status: OrgStatus.PENDING_VERIFICATION,
         },
       });
@@ -185,11 +188,14 @@ authRouter.post('/register-company', authLimiter, async (req: Request, res: Resp
         },
       });
 
+      const { employeeCode, employeeSeq } = await allocateNextEmployeeCode(tx, org.id);
+
       await tx.employee.create({
         data: {
           organizationId: org.id,
           membershipId: membership.id,
-          employeeCode: 'EMP-0001',
+          employeeCode,
+          employeeSeq,
           fullName: user.fullName,
           email,
           joiningDate: new Date(),
@@ -667,6 +673,11 @@ authRouter.post('/reauthenticate', requireAuth, async (req: Request, res: Respon
   } catch (err) {
     next(err);
   }
+});
+
+authRouter.get('/csrf', (_req: Request, res: Response) => {
+  const csrfToken = issueCsrfCookie(res);
+  res.json({ csrfToken });
 });
 
 authRouter.get('/me', requireAuth, async (req: Request, res: Response, next: NextFunction) => {

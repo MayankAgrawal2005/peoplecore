@@ -7,10 +7,10 @@ const CSRF_EXEMPT_PREFIXES = [
   '/api/v1/auth/login',
   '/api/v1/auth/register-company',
   '/api/v1/auth/verify-email',
-  '/api/v1/auth/accept-invitation',
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
   '/api/v1/auth/refresh',
+  '/api/v1/invitations/accept',
   '/api/v1/webhooks/',
   '/api/v1/health',
 ];

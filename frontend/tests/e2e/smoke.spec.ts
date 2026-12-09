@@ -75,6 +75,10 @@ test('Super Admin dashboard renders TechGini and all real modules without placeh
   for (const tabName of ['Platform Users', 'Integrations', 'Background Jobs', 'Audit Logs', 'System Health', 'AI Operations']) {
     await page.getByRole('button', { name: tabName }).click();
     await expect(page.getByText(/Operational telemetry view/i)).toHaveCount(0);
+    if (tabName === 'Background Jobs' || tabName === 'Audit Logs') {
+      const theadPosition = await page.locator('thead').first().evaluate((el) => getComputedStyle(el).position);
+      expect(theadPosition).toBe('sticky');
+    }
   }
 });
 
@@ -99,6 +103,9 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
     await expect(page.getByText(c.expectedText)).toBeVisible({ timeout: 10000 });
     if (c.urlPart === '/dashboard/company-admin') {
       await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-company-admin.png` });
+      await page.getByRole('button', { name: 'Staff Invitations' }).click();
+      await expect(page.getByText(/Employee codes are generated automatically/i)).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('input[placeholder*="Employee Code"]')).toHaveCount(0);
     }
     if (c.urlPart === '/dashboard/employee') {
       await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-employee.png` });
@@ -106,4 +113,14 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await page.waitForURL('**/login', { timeout: 10000 });
   }
+});
+
+test('accept-invitation page does not trigger CSRF errors in fresh browser context', async ({ page }) => {
+  await page.goto('/accept-invitation?token=invalid-e2e-token-12345');
+  await page.fill('#accept-password', 'SecurePass@123');
+  await page.fill('#accept-confirm', 'SecurePass@123');
+  await page.click('button[type="submit"]');
+
+  await expect(page.getByText(/Invalid or missing CSRF token/i)).toHaveCount(0);
+  await expect(page.getByText(/invalid|expired/i).first()).toBeVisible({ timeout: 10000 });
 });

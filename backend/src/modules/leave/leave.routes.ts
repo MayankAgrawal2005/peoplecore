@@ -74,19 +74,28 @@ leaveRouter.post(
         .object({
           name: z.string().min(2).max(60),
           code: z.string().min(2).max(20),
+          description: z.string().max(400).optional().nullable(),
           isPaid: z.boolean().default(true),
           allowHalfDay: z.boolean().default(true),
           year: z.number().int().min(2020).max(2100).default(new Date().getUTCFullYear()),
           annualEntitlement: z.number().min(0).max(365),
+          accrualMethod: z.enum(['ANNUAL', 'MONTHLY']).default('ANNUAL'),
           monthlyAccrual: z.number().min(0).max(31).default(0),
+          allowCarryForward: z.boolean().default(false),
           maxCarryForward: z.number().min(0).max(365).default(0),
+          maxConsecutiveDays: z.number().int().min(1).max(365).optional().nullable(),
+          minAdvanceNoticeDays: z.number().int().min(0).max(90).optional().nullable(),
+          requiresDoc: z.boolean().default(false),
+          approvalWorkflow: z.enum(['MANAGER', 'HR', 'MANAGER_HR']).default('MANAGER'),
           excludeHolidays: z.boolean().default(true),
           excludeWeeklyOffs: z.boolean().default(true),
-          requireHrApproval: z.boolean().default(false),
+          isActive: z.boolean().default(true),
         })
         .parse(req.body);
 
       const code = input.code.trim().toUpperCase();
+      const requireHrApproval = input.approvalWorkflow === 'HR' || input.approvalWorkflow === 'MANAGER_HR';
+
       const result = await prisma.$transaction(async (tx) => {
         const leaveType = await tx.leaveType.upsert({
           where: { organizationId_code: { organizationId: orgId, code } },
@@ -96,11 +105,13 @@ leaveRouter.post(
             code,
             isPaid: input.isPaid,
             allowHalfDay: input.allowHalfDay,
+            requiresDoc: input.requiresDoc,
           },
           update: {
             name: input.name.trim(),
             isPaid: input.isPaid,
             allowHalfDay: input.allowHalfDay,
+            requiresDoc: input.requiresDoc,
           },
         });
 
@@ -116,27 +127,96 @@ leaveRouter.post(
             organizationId: orgId,
             leaveTypeId: leaveType.id,
             year: input.year,
+            description: input.description?.trim() || null,
             annualEntitlement: input.annualEntitlement,
+            accrualMethod: input.accrualMethod,
             monthlyAccrual: input.monthlyAccrual,
-            maxCarryForward: input.maxCarryForward,
+            allowCarryForward: input.allowCarryForward,
+            maxCarryForward: input.allowCarryForward ? input.maxCarryForward : 0,
+            maxConsecutiveDays: input.maxConsecutiveDays ?? null,
+            minAdvanceNoticeDays: input.minAdvanceNoticeDays ?? null,
+            requiresDoc: input.requiresDoc,
+            approvalWorkflow: input.approvalWorkflow,
             excludeHolidays: input.excludeHolidays,
             excludeWeeklyOffs: input.excludeWeeklyOffs,
-            requireHrApproval: input.requireHrApproval,
+            requireHrApproval,
+            isActive: input.isActive,
           },
           update: {
+            description: input.description?.trim() || null,
             annualEntitlement: input.annualEntitlement,
+            accrualMethod: input.accrualMethod,
             monthlyAccrual: input.monthlyAccrual,
-            maxCarryForward: input.maxCarryForward,
+            allowCarryForward: input.allowCarryForward,
+            maxCarryForward: input.allowCarryForward ? input.maxCarryForward : 0,
+            maxConsecutiveDays: input.maxConsecutiveDays ?? null,
+            minAdvanceNoticeDays: input.minAdvanceNoticeDays ?? null,
+            requiresDoc: input.requiresDoc,
+            approvalWorkflow: input.approvalWorkflow,
             excludeHolidays: input.excludeHolidays,
             excludeWeeklyOffs: input.excludeWeeklyOffs,
-            requireHrApproval: input.requireHrApproval,
+            requireHrApproval,
+            isActive: input.isActive,
           },
         });
+
+        // Idempotently initialize balances for eligible active employees who don't yet have a balance
+        if (input.isPaid && input.isActive) {
+          const activeEmployees = await tx.employee.findMany({
+            where: { organizationId: orgId, status: { in: ['ACTIVE', 'ONBOARDING'] } },
+            select: { id: true },
+          });
+          for (const emp of activeEmployees) {
+            await tx.leaveBalance.upsert({
+              where: {
+                organizationId_employeeId_leaveTypeId_year: {
+                  organizationId: orgId,
+                  employeeId: emp.id,
+                  leaveTypeId: leaveType.id,
+                  year: input.year,
+                },
+              },
+              create: {
+                organizationId: orgId,
+                employeeId: emp.id,
+                leaveTypeId: leaveType.id,
+                year: input.year,
+                opening: input.annualEntitlement,
+                available: input.annualEntitlement,
+              },
+              update: {},
+            });
+          }
+        }
 
         return { leaveType, policy };
       });
 
       res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+leaveRouter.delete(
+  '/policies/:leaveTypeId',
+  requirePermission(PERMISSIONS.LEAVE_POLICY_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const lt = await prisma.leaveType.findFirst({
+        where: { id: String(req.params.leaveTypeId), organizationId: orgId },
+        include: { _count: { select: { requests: true } } },
+      });
+      if (!lt) throw new NotFoundError('Leave policy not found');
+      if (lt._count.requests > 0) {
+        throw new ConflictError(
+          `Cannot delete leave policy "${lt.name}" because ${lt._count.requests} leave request(s) reference it.`
+        );
+      }
+      await prisma.leaveType.delete({ where: { id: lt.id } });
+      res.json({ message: 'Leave policy deleted successfully.' });
     } catch (err) {
       next(err);
     }

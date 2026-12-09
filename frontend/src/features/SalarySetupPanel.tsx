@@ -104,45 +104,60 @@ export function SalarySetupPanel() {
             <h3>Create Salary Component</h3>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            <input
-              required
-              placeholder="Name (e.g. Travel Allowance)"
-              value={compForm.name}
-              onChange={(e) => setCompForm((f) => ({ ...f, name: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <input
-              required
-              placeholder="Code (e.g. TA)"
-              value={compForm.code}
-              onChange={(e) => setCompForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <select
-              value={compForm.componentType}
-              onChange={(e) => setCompForm((f) => ({ ...f, componentType: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            >
-              <option value="EARNING">Earning</option>
-              <option value="DEDUCTION">Deduction</option>
-            </select>
-            <select
-              value={compForm.calcMode}
-              onChange={(e) => setCompForm((f) => ({ ...f, calcMode: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            >
-              <option value="FIXED">Fixed Amount</option>
-              <option value="PERCENT_OF_BASIC">% of Basic</option>
-              <option value="PERCENT_OF_GROSS">% of Gross</option>
-            </select>
-            <input
-              type="number"
-              min={0}
-              required
-              value={compForm.defaultValue}
-              onChange={(e) => setCompForm((f) => ({ ...f, defaultValue: Number(e.target.value) }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Component Name *</label>
+              <input
+                required
+                placeholder="e.g. Travel Allowance"
+                value={compForm.name}
+                onChange={(e) => setCompForm((f) => ({ ...f, name: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Component Code *</label>
+              <input
+                required
+                placeholder="e.g. TA"
+                value={compForm.code}
+                onChange={(e) => setCompForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Type *</label>
+              <select
+                value={compForm.componentType}
+                onChange={(e) => setCompForm((f) => ({ ...f, componentType: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              >
+                <option value="EARNING">Earning</option>
+                <option value="DEDUCTION">Deduction</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Calculation Mode *</label>
+              <select
+                value={compForm.calcMode}
+                onChange={(e) => setCompForm((f) => ({ ...f, calcMode: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              >
+                <option value="FIXED">Fixed Amount</option>
+                <option value="PERCENT_OF_BASIC">% of Basic</option>
+                <option value="PERCENT_OF_GROSS">% of Gross</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Default Value *</label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={compForm.defaultValue}
+                onChange={(e) => setCompForm((f) => ({ ...f, defaultValue: Number(e.target.value) }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
           </div>
           <button type="submit" disabled={createComp.isPending} className="rounded-xl btn-primary px-4 py-2 text-sm font-semibold">
             <Plus className="inline h-4 w-4 mr-1" />
@@ -162,40 +177,52 @@ export function SalarySetupPanel() {
             <h3>Assign Salary Structure to Employee</h3>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            <select
-              value={assignForm.employeeId || employees[0]?.id || ''}
-              onChange={(e) => setAssignForm((f) => ({ ...f, employeeId: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            >
-              {employees.map((e) => (
-                <option key={e.id} value={e.id}>{e.fullName} ({e.employeeCode})</option>
-              ))}
-            </select>
-            <select
-              value={assignForm.salaryStructureId || structures[0]?.id || ''}
-              onChange={(e) => setAssignForm((f) => ({ ...f, salaryStructureId: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            >
-              {structures.map((s) => (
-                <option key={s.id} value={s.id}>{s.name} (v{s.version})</option>
-              ))}
-            </select>
-            <input
-              type="number"
-              min={1000}
-              required
-              value={assignForm.monthlyCtc}
-              onChange={(e) => setAssignForm((f) => ({ ...f, monthlyCtc: Number(e.target.value) }))}
-              placeholder="Monthly CTC (INR)"
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <input
-              type="date"
-              required
-              value={assignForm.effectiveFrom}
-              onChange={(e) => setAssignForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
-              className="rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Employee *</label>
+              <select
+                value={assignForm.employeeId || employees[0]?.id || ''}
+                onChange={(e) => setAssignForm((f) => ({ ...f, employeeId: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              >
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>{e.fullName} ({e.employeeCode})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Salary Structure *</label>
+              <select
+                value={assignForm.salaryStructureId || structures[0]?.id || ''}
+                onChange={(e) => setAssignForm((f) => ({ ...f, salaryStructureId: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              >
+                {structures.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name} (v{s.version})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Monthly CTC (INR) *</label>
+              <input
+                type="number"
+                min={1000}
+                required
+                value={assignForm.monthlyCtc}
+                onChange={(e) => setAssignForm((f) => ({ ...f, monthlyCtc: Number(e.target.value) }))}
+                placeholder="e.g. 50000"
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Effective From *</label>
+              <input
+                type="date"
+                required
+                value={assignForm.effectiveFrom}
+                onChange={(e) => setAssignForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
           </div>
           <button type="submit" disabled={assignSalary.isPending} className="rounded-xl btn-primary px-4 py-2 text-sm font-semibold">
             Assign Structure

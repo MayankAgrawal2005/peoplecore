@@ -80,9 +80,9 @@ export function OrgAuditLogsPanel() {
         <EmptyState title="No audit events found" description="Activity will appear here as actions are performed." />
       ) : (
         <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[460px] overflow-auto">
             <table className="w-full text-sm">
-              <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+              <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)] shadow-xs">
                 <tr>
                   <th className="px-4 py-3">Timestamp</th>
                   <th className="px-4 py-3">Actor Role</th>

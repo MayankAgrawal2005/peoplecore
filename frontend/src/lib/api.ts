@@ -19,14 +19,39 @@ function getCookie(name: string): string | undefined {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || '/api/v1';
 
+const CSRF_EXEMPT_CLIENT_PATHS = new Set([
+  '/auth/login',
+  '/auth/register-company',
+  '/auth/verify-email',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/refresh',
+  '/invitations/accept',
+]);
+
+async function ensureCsrfToken(): Promise<string | undefined> {
+  const existing = getCookie('pc_csrf_token');
+  if (existing) return existing;
+  try {
+    const res = await fetch(`${API_BASE}/auth/csrf`, { method: 'GET', credentials: 'include' });
+    if (res.ok) {
+      const data = (await res.json()) as { csrfToken?: string };
+      return data.csrfToken || getCookie('pc_csrf_token');
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
 async function rawFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   const method = (init.method || 'GET').toUpperCase();
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-    const csrf = getCookie('pc_csrf_token');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !CSRF_EXEMPT_CLIENT_PATHS.has(path)) {
+    const csrf = (await ensureCsrfToken()) || getCookie('pc_csrf_token');
     if (csrf) headers.set('x-csrf-token', csrf);
   }
 
@@ -53,6 +78,20 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     const refreshRes = await rawFetch('/auth/refresh', { method: 'POST' });
     if (refreshRes.ok) {
       res = await rawFetch(path, init);
+    }
+  }
+
+  // Safely refresh CSRF cookie once if stale
+  if (res.status === 403) {
+    const cloned = res.clone();
+    try {
+      const errBody = (await cloned.json()) as { error?: { code?: string } };
+      if (errBody?.error?.code === 'CSRF_INVALID') {
+        await fetch(`${API_BASE}/auth/csrf`, { method: 'GET', credentials: 'include' });
+        res = await rawFetch(path, init);
+      }
+    } catch {
+      // ignore
     }
   }
 

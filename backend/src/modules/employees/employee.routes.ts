@@ -94,6 +94,34 @@ employeeRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
   }
 });
 
+employeeRouter.get('/eligible-managers', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orgId = req.auth!.orgId!;
+    const managers = await prisma.employee.findMany({
+      where: {
+        organizationId: orgId,
+        status: EmployeeStatus.ACTIVE,
+        membership: {
+          isActive: true,
+          role: Role.MANAGER,
+          user: { isActive: true },
+        },
+      },
+      select: {
+        id: true,
+        fullName: true,
+        employeeCode: true,
+        departmentId: true,
+        department: { select: { name: true } },
+      },
+      orderBy: { fullName: 'asc' },
+    });
+    res.json({ managers });
+  } catch (err) {
+    next(err);
+  }
+});
+
 employeeRouter.get('/hierarchy', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
@@ -251,6 +279,41 @@ employeeRouter.patch(
       });
 
       res.json({ employee: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+employeeRouter.delete(
+  '/:id',
+  requirePermission(PERMISSIONS.EMPLOYEE_WRITE_ALL),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const emp = await prisma.employee.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: {
+          _count: {
+            select: { attendanceRecords: true, leaveRequests: true, payrollEntries: true },
+          },
+        },
+      });
+      if (!emp) throw new NotFoundError('Employee not found');
+      if (
+        emp.status !== EmployeeStatus.INVITED ||
+        emp._count.attendanceRecords > 0 ||
+        emp._count.leaveRequests > 0 ||
+        emp._count.payrollEntries > 0
+      ) {
+        throw new BadRequestError(
+          'Active or historically referenced employees cannot be deleted. Use Offboarding instead.'
+        );
+      }
+
+      // Never decrement organization.lastEmployeeSeq when deleting an employee
+      await prisma.employee.delete({ where: { id: emp.id } });
+      res.json({ message: 'Unactivated employee record deleted.' });
     } catch (err) {
       next(err);
     }

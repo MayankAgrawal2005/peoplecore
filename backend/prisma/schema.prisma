@@ -182,10 +182,12 @@ model Organization {
   companySize  String?
   country      String    @default("India")
   timezone     String    @default("Asia/Kolkata")
-  currency     String    @default("INR")
-  status       OrgStatus @default(PENDING_VERIFICATION)
-  logoUrl      String?
-  createdAt    DateTime  @default(now())
+  currency           String    @default("INR")
+  status             OrgStatus @default(PENDING_VERIFICATION)
+  logoUrl            String?
+  employeeCodePrefix String?   @unique
+  lastEmployeeSeq    Int       @default(0)
+  createdAt          DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
   settings               OrganizationSettings?
@@ -358,6 +360,7 @@ model Invitation {
   joiningDate        DateTime
   employmentType     EmploymentType   @default(FULL_TIME)
   shiftId            String?
+  probationEndDate   DateTime?
   tokenHash          String           @unique
   status             InvitationStatus @default(PENDING_DELIVERY)
   expiresAt          DateTime
@@ -379,7 +382,10 @@ model Department {
   organizationId String
   name           String
   code           String
+  description    String?
   parentId       String?
+  headEmployeeId String?
+  isActive       Boolean  @default(true)
   isArchived     Boolean  @default(false)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -397,7 +403,11 @@ model Designation {
   id             String   @id @default(cuid())
   organizationId String
   title          String
+  code           String?
+  description    String?
+  departmentId   String?
   level          Int      @default(1)
+  isActive       Boolean  @default(true)
   isArchived     Boolean  @default(false)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -414,6 +424,7 @@ model Employee {
   organizationId     String
   membershipId       String?        @unique
   employeeCode       String
+  employeeSeq        Int?
   fullName           String
   email              String
   phone              String?
@@ -453,6 +464,7 @@ model Employee {
   offboarding        OffboardingRequest?
 
   @@unique([organizationId, employeeCode])
+  @@unique([organizationId, employeeSeq])
   @@unique([organizationId, email])
   @@index([organizationId, status])
   @@index([organizationId, reportingManagerId])
@@ -539,7 +551,12 @@ model Shift {
   halfDayMinutes   Int       @default(240)
   fullDayMinutes   Int       @default(480)
   isOvernight      Boolean   @default(false)
+  workingDays      Int[]     @default([1, 2, 3, 4, 5])
   weeklyOffDays    Int[]     @default([0, 6])
+  overtimeAllowed  Boolean   @default(true)
+  isActive         Boolean   @default(true)
+  effectiveFrom    DateTime?
+  effectiveTo      DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -571,6 +588,10 @@ model Holiday {
   organizationId String
   name           String
   date           DateTime @db.Date
+  holidayType    String   @default("PUBLIC")
+  description    String?
+  applicableAll  Boolean  @default(true)
+  departmentIds  String[] @default([])
   isOptional     Boolean  @default(false)
   createdAt      DateTime @default(now())
 
@@ -671,12 +692,20 @@ model LeavePolicy {
   organizationId       String
   leaveTypeId          String
   year                 Int
+  description          String?
   annualEntitlement    Decimal  @db.Decimal(6, 2)
+  accrualMethod        String   @default("ANNUAL")
   monthlyAccrual       Decimal  @default(0) @db.Decimal(6, 2)
+  allowCarryForward    Boolean  @default(false)
   maxCarryForward      Decimal  @default(0) @db.Decimal(6, 2)
+  maxConsecutiveDays   Int?
+  minAdvanceNoticeDays Int?
+  requiresDoc          Boolean  @default(false)
+  approvalWorkflow     String   @default("MANAGER")
   excludeHolidays      Boolean  @default(true)
   excludeWeeklyOffs    Boolean  @default(true)
   requireHrApproval    Boolean  @default(false)
+  isActive             Boolean  @default(true)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

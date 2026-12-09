@@ -579,8 +579,9 @@ export default function SuperAdminDashboard() {
               {(jobsQuery.data?.outbox ?? []).length > 0 && (
                 <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
                   <div className="border-b px-6 py-4 font-semibold text-sm">Transactional Outbox Events</div>
+                  <div className="max-h-[420px] overflow-y-auto">
                   <table className="w-full text-sm">
-                    <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+                    <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)] shadow-xs">
                       <tr>
                         <th className="px-4 py-3">Event Type</th>
                         <th className="px-4 py-3">Status</th>
@@ -607,13 +608,15 @@ export default function SuperAdminDashboard() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
               {(jobsQuery.data?.jobs ?? []).length > 0 && (
                 <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
                   <div className="border-b px-6 py-4 font-semibold text-sm">Worker Job Executions</div>
+                  <div className="max-h-[420px] overflow-y-auto">
                   <table className="w-full text-sm">
-                    <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+                    <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)] shadow-xs">
                       <tr>
                         <th className="px-4 py-3">Queue</th>
                         <th className="px-4 py-3">Job Name</th>
@@ -632,6 +635,7 @@ export default function SuperAdminDashboard() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
             </div>
@@ -679,8 +683,9 @@ export default function SuperAdminDashboard() {
             <TableSkeleton rows={6} cols={5} />
           ) : (
             <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
+              <div className="max-h-[460px] overflow-y-auto">
               <table className="w-full text-sm">
-                <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+                <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)] shadow-xs">
                   <tr>
                     <th className="px-4 py-3">Timestamp</th>
                     <th className="px-4 py-3">Organization</th>
@@ -701,6 +706,7 @@ export default function SuperAdminDashboard() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
         </div>

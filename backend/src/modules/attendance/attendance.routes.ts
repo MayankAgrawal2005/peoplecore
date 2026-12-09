@@ -49,6 +49,7 @@ attendanceRouter.get('/shifts', async (req: Request, res: Response, next: NextFu
   try {
     const shifts = await prisma.shift.findMany({
       where: { organizationId: req.auth!.orgId! },
+      include: { _count: { select: { assignments: true } } },
       orderBy: { name: 'asc' },
     });
     res.json({ shifts });
@@ -57,35 +58,108 @@ attendanceRouter.get('/shifts', async (req: Request, res: Response, next: NextFu
   }
 });
 
+const shiftBodySchema = z.object({
+  name: z.string().min(2).max(80),
+  code: z.string().min(2).max(20),
+  shiftType: z.nativeEnum(ShiftType).default(ShiftType.DAY),
+  startTimeMinutes: z.number().int().min(0).max(1439),
+  endTimeMinutes: z.number().int().min(0).max(1439),
+  breakMinutes: z.number().int().min(0).max(240).default(60),
+  graceMinutes: z.number().int().min(0).max(120).default(15),
+  halfDayMinutes: z.number().int().min(60).max(480).default(240),
+  fullDayMinutes: z.number().int().min(120).max(720).default(480),
+  isOvernight: z.boolean().default(false),
+  workingDays: z.array(z.number().int().min(0).max(6)).min(1).default([1, 2, 3, 4, 5]),
+  overtimeAllowed: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+});
+
 attendanceRouter.post(
   '/shifts',
   requirePermission(PERMISSIONS.SHIFT_MANAGE),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const input = z
-        .object({
-          name: z.string().min(2).max(80),
-          code: z.string().min(2).max(20),
-          shiftType: z.nativeEnum(ShiftType).default(ShiftType.DAY),
-          startTimeMinutes: z.number().int().min(0).max(1439),
-          endTimeMinutes: z.number().int().min(0).max(1439),
-          breakMinutes: z.number().int().min(0).max(180).default(60),
-          graceMinutes: z.number().int().min(0).max(120).default(15),
-          halfDayMinutes: z.number().int().min(60).max(480).default(240),
-          fullDayMinutes: z.number().int().min(120).max(720).default(480),
-          isOvernight: z.boolean().default(false),
-          weeklyOffDays: z.array(z.number().int().min(0).max(6)).default([0, 6]),
-        })
-        .parse(req.body);
+      const input = shiftBodySchema.parse(req.body);
+      const isOvernight = input.isOvernight || input.shiftType === ShiftType.OVERNIGHT || input.endTimeMinutes <= input.startTimeMinutes;
+      const totalSpan = isOvernight
+        ? 1440 - input.startTimeMinutes + input.endTimeMinutes
+        : input.endTimeMinutes - input.startTimeMinutes;
+      if (input.shiftType !== ShiftType.FLEXIBLE && input.breakMinutes >= totalSpan) {
+        throw new BadRequestError('Break duration must be smaller than total shift duration.');
+      }
+
+      const weeklyOffDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !input.workingDays.includes(d));
+      const fullDayMinutes = input.shiftType === ShiftType.FLEXIBLE ? input.fullDayMinutes : Math.max(60, totalSpan - input.breakMinutes);
 
       const shift = await prisma.shift.create({
         data: {
           organizationId: req.auth!.orgId!,
-          ...input,
+          name: input.name.trim(),
           code: input.code.trim().toUpperCase(),
+          shiftType: input.shiftType,
+          startTimeMinutes: input.startTimeMinutes,
+          endTimeMinutes: input.endTimeMinutes,
+          breakMinutes: input.breakMinutes,
+          graceMinutes: input.graceMinutes,
+          halfDayMinutes: Math.floor(fullDayMinutes / 2),
+          fullDayMinutes,
+          isOvernight,
+          workingDays: input.workingDays,
+          weeklyOffDays,
+          overtimeAllowed: input.overtimeAllowed,
+          isActive: input.isActive,
         },
       });
       res.status(201).json({ shift });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+attendanceRouter.patch(
+  '/shifts/:id',
+  requirePermission(PERMISSIONS.SHIFT_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.shift.findFirst({ where: { id: String(req.params.id), organizationId: orgId } });
+      if (!existing) throw new NotFoundError('Shift not found');
+
+      const input = shiftBodySchema.partial().parse(req.body);
+      const start = input.startTimeMinutes ?? existing.startTimeMinutes;
+      const end = input.endTimeMinutes ?? existing.endTimeMinutes;
+      const brk = input.breakMinutes ?? existing.breakMinutes;
+      const stype = input.shiftType ?? existing.shiftType;
+      const isOvernight = input.isOvernight ?? (stype === ShiftType.OVERNIGHT || end <= start);
+      const totalSpan = isOvernight ? 1440 - start + end : end - start;
+      if (stype !== ShiftType.FLEXIBLE && brk >= totalSpan) {
+        throw new BadRequestError('Break duration must be smaller than total shift duration.');
+      }
+      const workingDays = input.workingDays ?? existing.workingDays;
+      const weeklyOffDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !workingDays.includes(d));
+      const fullDayMinutes = stype === ShiftType.FLEXIBLE ? (input.fullDayMinutes ?? existing.fullDayMinutes) : Math.max(60, totalSpan - brk);
+
+      const updated = await prisma.shift.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.name ? { name: input.name.trim() } : {}),
+          ...(input.code ? { code: input.code.trim().toUpperCase() } : {}),
+          shiftType: stype,
+          startTimeMinutes: start,
+          endTimeMinutes: end,
+          breakMinutes: brk,
+          ...(input.graceMinutes !== undefined ? { graceMinutes: input.graceMinutes } : {}),
+          halfDayMinutes: Math.floor(fullDayMinutes / 2),
+          fullDayMinutes,
+          isOvernight,
+          workingDays,
+          weeklyOffDays,
+          ...(input.overtimeAllowed !== undefined ? { overtimeAllowed: input.overtimeAllowed } : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        },
+      });
+      res.json({ shift: updated });
     } catch (err) {
       next(err);
     }
