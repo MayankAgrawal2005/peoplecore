@@ -92,6 +92,7 @@ enum CalcMode {
   FIXED
   PERCENT_OF_BASIC
   PERCENT_OF_GROSS
+  PAYROLL_RULE
 }
 
 enum PayrollStatus {
@@ -436,6 +437,9 @@ model Employee {
   employmentType     EmploymentType @default(FULL_TIME)
   status             EmployeeStatus @default(INVITED)
   workLocation       String?
+  dateOfBirth        DateTime?      @db.Date
+  address            String?
+  probationEndDate   DateTime?      @db.Date
   lastWorkingDate    DateTime?
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
@@ -501,14 +505,16 @@ model ReportingRelationship {
 }
 
 model OnboardingTemplate {
-  id             String   @id @default(cuid())
-  organizationId String
-  name           String
-  description    String?
-  tasksJson      Json
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                       String          @id @default(cuid())
+  organizationId           String
+  name                     String
+  description              String?
+  applicableDepartmentId   String?
+  applicableEmploymentType EmploymentType?
+  tasksJson                Json
+  isActive                 Boolean         @default(true)
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -516,21 +522,25 @@ model OnboardingTemplate {
 }
 
 model OnboardingTask {
-  id              String               @id @default(cuid())
-  organizationId  String
-  employeeId      String
-  title           String
-  description     String?
-  isMandatory     Boolean              @default(true)
-  requiresDoc     Boolean              @default(false)
-  status          OnboardingTaskStatus @default(PENDING)
-  dueDate         DateTime?
-  notes           String?
-  rejectionReason String?
-  completedAt     DateTime?
-  verifiedBy      String?
-  createdAt       DateTime             @default(now())
-  updatedAt       DateTime             @updatedAt
+  id                   String               @id @default(cuid())
+  organizationId       String
+  employeeId           String
+  title                String
+  normalizedTitle      String?
+  description          String?
+  responsibility       String               @default("EMPLOYEE")
+  isMandatory          Boolean              @default(true)
+  requiresDoc          Boolean              @default(false)
+  requiresVerification Boolean              @default(true)
+  status               OnboardingTaskStatus @default(PENDING)
+  dueDate              DateTime?
+  notes                String?
+  rejectionReason      String?
+  submittedAt          DateTime?
+  completedAt          DateTime?
+  verifiedBy           String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -803,7 +813,13 @@ model SalaryComponent {
   code           String
   componentType  ComponentType
   calcMode       CalcMode      @default(FIXED)
+  calcBase       String?
   defaultValue   Decimal       @default(0) @db.Decimal(12, 2)
+  description    String?
+  frequency      String        @default("RECURRING")
+  isProratable   Boolean       @default(true)
+  effectiveFrom  DateTime?     @db.Date
+  effectiveTo    DateTime?     @db.Date
   isTaxableDemo  Boolean       @default(true)
   isActive       Boolean       @default(true)
   createdAt      DateTime      @default(now())
@@ -817,14 +833,23 @@ model SalaryComponent {
 }
 
 model SalaryStructure {
-  id             String   @id @default(cuid())
-  organizationId String
-  name           String
-  version        Int      @default(1)
-  effectiveFrom  DateTime
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id              String    @id @default(cuid())
+  organizationId  String
+  name            String
+  code            String?
+  description     String?
+  currency        String    @default("INR")
+  payFrequency    String    @default("MONTHLY")
+  departmentId    String?
+  designationId   String?
+  version         Int       @default(1)
+  effectiveFrom   DateTime
+  effectiveTo     DateTime? @db.Date
+  prorationMethod String    @default("CALENDAR_DAYS")
+  overtimeRule    String?
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   organization     Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   items            SalaryStructureItem[]
@@ -851,6 +876,9 @@ model EmployeeSalaryStructure {
   employeeId        String
   salaryStructureId String
   monthlyCtc        Decimal   @db.Decimal(14, 2)
+  overridesJson     Json?
+  revisionReason    String?
+  isActive          Boolean   @default(true)
   effectiveFrom     DateTime
   effectiveTo       DateTime?
   createdAt         DateTime  @default(now())
@@ -863,15 +891,20 @@ model EmployeeSalaryStructure {
 }
 
 model PayrollPeriod {
-  id             String        @id @default(cuid())
-  organizationId String
-  year           Int
-  month          Int
-  startDate      DateTime      @db.Date
-  endDate        DateTime      @db.Date
-  status         PayrollStatus @default(DRAFT)
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  id              String        @id @default(cuid())
+  organizationId  String
+  name            String?
+  year            Int
+  month           Int
+  startDate       DateTime      @db.Date
+  endDate         DateTime      @db.Date
+  cutoffDate      DateTime?     @db.Date
+  payDate         DateTime?     @db.Date
+  prorationMethod String        @default("CALENDAR_DAYS")
+  notes           String?
+  status          PayrollStatus @default(DRAFT)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   runs         PayrollRun[]
@@ -883,6 +916,9 @@ model PayrollRun {
   id              String        @id @default(cuid())
   organizationId  String
   payrollPeriodId String
+  description     String?
+  runType         String        @default("REGULAR")
+  notes           String?
   status          PayrollStatus @default(DRAFT)
   idempotencyKey  String
   engineVersion   String        @default("1.0.0")
@@ -1052,14 +1088,22 @@ model BankFileExport {
 }
 
 model PerformanceCycle {
-  id             String   @id @default(cuid())
-  organizationId String
-  name           String
-  startDate      DateTime @db.Date
-  endDate        DateTime @db.Date
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                      String    @id @default(cuid())
+  organizationId          String
+  name                    String
+  description             String?
+  startDate               DateTime  @db.Date
+  endDate                 DateTime  @db.Date
+  applicableDepartmentIds String[]  @default([])
+  goalDeadline            DateTime? @db.Date
+  selfAssessmentDeadline  DateTime? @db.Date
+  managerReviewDeadline   DateTime? @db.Date
+  hrReviewRequired        Boolean   @default(true)
+  ratingScaleMax          Int       @default(5)
+  status                  String    @default("ACTIVE")
+  isActive                Boolean   @default(true)
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   goals        PerformanceGoal[]
@@ -1069,17 +1113,26 @@ model PerformanceCycle {
 }
 
 model PerformanceGoal {
-  id             String   @id @default(cuid())
-  organizationId String
-  cycleId        String
-  employeeId     String
-  title          String
-  description    String
-  targetDate     DateTime @db.Date
-  progressPct    Int      @default(0)
-  createdBy      String
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id              String    @id @default(cuid())
+  organizationId  String
+  cycleId         String
+  employeeId      String
+  title           String
+  description     String
+  measurementType String    @default("PERCENTAGE")
+  targetValue     Decimal   @default(100) @db.Decimal(12, 2)
+  currentProgress Decimal   @default(0) @db.Decimal(12, 2)
+  unit            String?
+  startDate       DateTime? @db.Date
+  targetDate      DateTime  @db.Date
+  priority        String    @default("MEDIUM")
+  weightagePct    Decimal   @default(0) @db.Decimal(5, 2)
+  status          String    @default("IN_PROGRESS")
+  managerFeedback String?
+  progressPct     Int       @default(0)
+  createdBy       String
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   cycle        PerformanceCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
@@ -1089,21 +1142,27 @@ model PerformanceGoal {
 }
 
 model PerformanceReview {
-  id              String       @id @default(cuid())
-  organizationId  String
-  cycleId         String
-  employeeId      String
-  status          ReviewStatus @default(DRAFT)
-  selfAssessment  String?
-  selfRating      Int?
-  managerFeedback String?
-  managerRating   Int?
-  hrNotes         String?
-  finalRating     Int?
-  publishedAt     DateTime?
-  acknowledgedAt  DateTime?
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  id                    String       @id @default(cuid())
+  organizationId        String
+  cycleId               String
+  employeeId            String
+  status                ReviewStatus @default(DRAFT)
+  reviewPeriod          String?
+  selfAssessment        String?
+  goalCompletionSummary String?
+  challenges            String?
+  selfRating            Int?
+  managerFeedback       String?
+  strengths             String?
+  areasForImprovement   String?
+  developmentPlan       String?
+  managerRating         Int?
+  hrNotes               String?
+  finalRating           Int?
+  publishedAt           DateTime?
+  acknowledgedAt        DateTime?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
 
   organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   cycle        PerformanceCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
@@ -1113,22 +1172,35 @@ model PerformanceReview {
 }
 
 model Document {
-  id             String           @id @default(cuid())
-  organizationId String
-  employeeId     String?
-  category       DocumentCategory
-  title          String
-  fileName       String
-  mimeType       String
-  sizeBytes      Int
-  storageBucket  String
-  storagePath    String           @unique
-  version        Int              @default(1)
-  status         DocumentStatus   @default(UPLOADED)
-  uploadedBy     String
-  verifiedBy     String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  id                      String           @id @default(cuid())
+  organizationId          String
+  employeeId              String?
+  category                DocumentCategory
+  title                   String
+  description             String?
+  fileName                String
+  mimeType                String
+  sizeBytes               Int
+  storageBucket           String
+  storagePath             String           @unique
+  version                 Int              @default(1)
+  status                  DocumentStatus   @default(UPLOADED)
+  expiryDate              DateTime?        @db.Date
+  employeeVisible         Boolean          @default(true)
+  acknowledgementRequired Boolean          @default(false)
+  acknowledgedAt          DateTime?
+  verificationRequired    Boolean          @default(false)
+  rejectionReason         String?
+  onboardingTaskId        String?
+  policyCategory          String?
+  policyVersion           String?
+  effectiveDate           DateTime?        @db.Date
+  applicableDepartmentIds String[]         @default([])
+  aiIndexed               Boolean          @default(false)
+  uploadedBy              String
+  verifiedBy              String?
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee?    @relation(fields: [employeeId], references: [id], onDelete: SetNull)
@@ -1137,20 +1209,25 @@ model Document {
 }
 
 model OffboardingRequest {
-  id                String            @id @default(cuid())
-  organizationId    String
-  employeeId        String            @unique
-  resignationDate   DateTime          @db.Date
-  lastWorkingDate   DateTime          @db.Date
-  reason            String
-  status            OffboardingStatus @default(REQUESTED)
-  exitInterviewNote String?
-  settlementSummary Json?
-  overrideReason    String?
-  completedBy       String?
-  completedAt       DateTime?
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
+  id                      String            @id @default(cuid())
+  organizationId          String
+  employeeId              String            @unique
+  separationType          String            @default("RESIGNATION")
+  resignationDate         DateTime          @db.Date
+  proposedLastWorkingDate DateTime?         @db.Date
+  lastWorkingDate         DateTime          @db.Date
+  noticePeriodDays        Int               @default(30)
+  reason                  String
+  hrRemarks               String?
+  status                  OffboardingStatus @default(REQUESTED)
+  exitInterviewDate       DateTime?         @db.Date
+  exitInterviewNote       String?
+  settlementSummary       Json?
+  overrideReason          String?
+  completedBy             String?
+  completedAt             DateTime?
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
 
   organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   employee     Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
@@ -1160,12 +1237,15 @@ model OffboardingRequest {
 }
 
 model OffboardingTask {
-  id                   String   @id @default(cuid())
+  id                   String    @id @default(cuid())
   offboardingRequestId String
   departmentName       String
   title                String
-  isMandatory          Boolean  @default(true)
-  isCompleted          Boolean  @default(false)
+  responsibleRole      String    @default("HR_OFFICER")
+  dueDate              DateTime? @db.Date
+  remarks              String?
+  isMandatory          Boolean   @default(true)
+  isCompleted          Boolean   @default(false)
   completedBy          String?
   completedAt          DateTime?
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   Award,
   Bot,
@@ -24,43 +24,32 @@ import { DocumentsPanel } from '@/features/DocumentsPanel';
 import { AIAssistantPanel } from '@/features/AIAssistantPanel';
 import { PerformancePanel } from '@/features/PerformancePanel';
 import { OffboardingPanel, OnboardingPanel } from '@/features/OnboardingOffboardingPanel';
-import { useAuth } from '@/providers/AppProviders';
-import { apiRequest, ApiError } from '@/lib/api';
-import { notifyError, notifySuccess } from '@/lib/notify';
+import { MyWorkspacePanel } from '@/features/MyWorkspacePanel';
+import { apiRequest } from '@/lib/api';
 import { PageHeader, StatusBadge, TableSkeleton } from '@/components/ui/DesignSystem';
 
 const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'attendance', label: 'Attendance', icon: Clock },
-  { id: 'leaves', label: 'My Leaves', icon: CalendarCheck },
-  { id: 'calendar', label: 'Calendar', icon: Calendar },
+  { id: 'profile', label: 'My Profile', icon: User },
   { id: 'onboarding', label: 'Onboarding', icon: ClipboardList },
-  { id: 'payslips', label: 'Payslips', icon: Receipt },
+  { id: 'attendance', label: 'Attendance', icon: Clock },
+  { id: 'leaves', label: 'Leave Requests', icon: CalendarCheck },
+  { id: 'calendar', label: 'Calendar & Shifts', icon: Calendar },
   { id: 'documents', label: 'My Documents', icon: FileText },
+  { id: 'payslips', label: 'Payslips', icon: Receipt },
   { id: 'performance', label: 'Performance', icon: Award },
   { id: 'offboarding', label: 'Resignation', icon: UserMinus },
-  { id: 'ai', label: 'AI Assistant', icon: Bot },
-  { id: 'profile', label: 'Profile & Security', icon: User },
+  { id: 'ai', label: 'AI HR Assistant', icon: Bot },
+  { id: 'security', label: 'Account Settings', icon: KeyRound },
 ];
 
 export default function EmployeeDashboard() {
   const [tab, setTab] = useState('overview');
-  const { user, organization } = useAuth();
-  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
 
   const calQuery = useQuery({
     queryKey: ['calendar-events'],
     enabled: tab === 'calendar',
     queryFn: () => apiRequest<{ events: Array<{ id: string; title: string; type: string; startDate: string; endDate: string }> }>('/calendar/events'),
-  });
-
-  const changePw = useMutation({
-    mutationFn: () => apiRequest('/auth/change-password', { method: 'POST', body: JSON.stringify(pwForm) }),
-    onSuccess: () => {
-      notifySuccess('Password updated successfully');
-      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-    },
-    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to update password'),
   });
 
   return (
@@ -77,13 +66,14 @@ export default function EmployeeDashboard() {
           <LeavePanel canApprove={false} />
         </div>
       )}
+      {tab === 'profile' && <MyWorkspacePanel defaultSection="profile" />}
       {tab === 'attendance' && <AttendancePanel showAll={false} />}
       {tab === 'leaves' && <LeavePanel canApprove={false} />}
       {tab === 'calendar' && (
         <div className="space-y-4">
           <PageHeader
-            title="My Calendar"
-            subtitle="Company holidays and approved leave schedule."
+            title="Calendar & Shifts"
+            subtitle="Company holidays, assigned shift schedule, and approved leave dates."
             action={
               <a href="/api/v1/calendar/ics" className="rounded-xl border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--bg-muted)]">
                 Download ICS
@@ -113,59 +103,7 @@ export default function EmployeeDashboard() {
       {tab === 'performance' && <PerformancePanel mode="EMPLOYEE" />}
       {tab === 'offboarding' && <OffboardingPanel isHr={false} />}
       {tab === 'ai' && <AIAssistantPanel />}
-      {tab === 'profile' && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <div className="rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-2.5 text-sm">
-            <h3 className="font-semibold text-base">My Profile</h3>
-            <p><strong>Name:</strong> {user?.fullName}</p>
-            <p><strong>Email:</strong> {user?.email}</p>
-            <p><strong>Organization:</strong> {organization?.name}</p>
-            <p><strong>Timezone:</strong> {organization?.timezone}</p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              changePw.mutate();
-            }}
-            className="rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-3"
-          >
-            <div className="flex items-center gap-2 font-semibold">
-              <KeyRound className="h-4 w-4 text-blue-600" />
-              <h3>Change Password</h3>
-            </div>
-            <input
-              type="password"
-              required
-              placeholder="Current Password"
-              value={pwForm.currentPassword}
-              onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
-              className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <input
-              type="password"
-              required
-              minLength={8}
-              placeholder="New Password"
-              value={pwForm.newPassword}
-              onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
-              className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <input
-              type="password"
-              required
-              minLength={8}
-              placeholder="Confirm New Password"
-              value={pwForm.confirmPassword}
-              onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
-              className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
-            <button type="submit" disabled={changePw.isPending} className="rounded-xl btn-primary px-4 py-2 text-sm font-semibold">
-              {changePw.isPending ? 'Updating...' : 'Update Password'}
-            </button>
-          </form>
-        </div>
-      )}
+      {tab === 'security' && <MyWorkspacePanel defaultSection="security" />}
     </DashboardShell>
   );
 }

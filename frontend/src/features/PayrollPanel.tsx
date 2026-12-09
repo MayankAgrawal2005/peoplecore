@@ -98,17 +98,17 @@ export function PayrollPanel({ canApprove = false }: { canApprove?: boolean }) {
             type="button"
             disabled={createRun.isPending}
             onClick={() => createRun.mutate()}
-            className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-xl btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-60"
           >
             <Plus className="h-4 w-4" />
-            Create Payroll Period
+            Create Payroll Run
           </button>
         </div>
       )}
 
       <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
         <div className="border-b px-6 py-4">
-          <h3 className="font-semibold">Payroll Runs (Decimal Engine)</h3>
+          <h3 className="font-semibold">Payroll Runs</h3>
         </div>
         {isLoading ? (
           <div className="p-6 text-sm text-[var(--text-secondary)]">Loading payroll runs...</div>

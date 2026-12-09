@@ -1,12 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Award, Calendar, CalendarCheck, Clock, LayoutDashboard, Users } from 'lucide-react';
+import { Award, Calendar, CalendarCheck, Clock, LayoutDashboard, User, Users } from 'lucide-react';
 import { DashboardShell, NavItem } from '@/components/DashboardShell';
 import { DirectoryPanel } from '@/features/DirectoryPanel';
 import { AttendancePanel } from '@/features/AttendancePanel';
 import { LeavePanel } from '@/features/LeavePanel';
 import { PerformancePanel } from '@/features/PerformancePanel';
+import { MyWorkspacePanel } from '@/features/MyWorkspacePanel';
 import { apiRequest } from '@/lib/api';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader, StatusBadge, TableSkeleton } from '@/components/ui/DesignSystem';
@@ -16,9 +17,9 @@ const NAV: NavItem[] = [
   { id: 'team', label: 'My Team', icon: Users },
   { id: 'team-attendance', label: 'Team Attendance & Corrections', icon: Clock },
   { id: 'leave-approvals', label: 'Leave Approvals', icon: CalendarCheck },
-  { id: 'performance', label: 'Goals & Reviews', icon: Award },
   { id: 'calendar', label: 'Team Calendar', icon: Calendar },
-  { id: 'my-workspace', label: 'My Attendance', icon: Clock },
+  { id: 'performance', label: 'Goals & Reviews', icon: Award },
+  { id: 'my-workspace', label: 'My Workspace', icon: User },
 ];
 
 export default function ManagerDashboard() {
@@ -38,7 +39,7 @@ export default function ManagerDashboard() {
       onSelectTab={setTab}
     >
       {tab === 'overview' && <LeavePanel canApprove />}
-      {tab === 'team' && <DirectoryPanel />}
+      {tab === 'team' && <DirectoryPanel readOnly />}
       {tab === 'team-attendance' && <AttendancePanel showAll canApproveCorrections />}
       {tab === 'leave-approvals' && <LeavePanel canApprove />}
       {tab === 'performance' && <PerformancePanel mode="MANAGER" />}
@@ -70,7 +71,7 @@ export default function ManagerDashboard() {
           )}
         </div>
       )}
-      {tab === 'my-workspace' && <AttendancePanel showAll={false} />}
+      {tab === 'my-workspace' && <MyWorkspacePanel />}
     </DashboardShell>
   );
 }

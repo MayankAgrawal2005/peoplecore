@@ -31,7 +31,7 @@ interface LeaveRequestItem {
   employee?: { id: string; fullName: string; employeeCode: string };
 }
 
-export function LeavePanel({ canApprove = false }: { canApprove?: boolean }) {
+export function LeavePanel({ canApprove = false, heading }: { canApprove?: boolean; heading?: string }) {
   const qc = useQueryClient();
   const [leaveTypeId, setLeaveTypeId] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -194,7 +194,7 @@ export function LeavePanel({ canApprove = false }: { canApprove?: boolean }) {
       {/* Leave Requests Table */}
       <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
         <div className="border-b px-6 py-4">
-          <h3 className="font-semibold">{canApprove ? 'Team Leave Approvals' : 'My Leave History'}</h3>
+          <h3 className="font-semibold">{heading || (canApprove ? 'Team Leave Approvals' : 'My Leave History')}</h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

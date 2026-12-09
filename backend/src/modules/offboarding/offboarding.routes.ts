@@ -84,18 +84,132 @@ offboardingRouter.post('/resign', async (req: Request, res: Response, next: Next
   }
 });
 
+offboardingRouter.delete('/resign', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orgId = req.auth!.orgId!;
+    const employeeId = req.auth!.employeeId;
+    if (!employeeId) throw new ForbiddenError('Employee profile required.');
+
+    const existing = await prisma.offboardingRequest.findFirst({
+      where: { employeeId, organizationId: orgId },
+    });
+    if (!existing) throw new NotFoundError('No resignation request found.');
+    if (existing.status !== OffboardingStatus.REQUESTED) {
+      throw new BadRequestError('Only unprocessed resignation requests can be withdrawn.');
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.offboardingRequest.delete({ where: { id: existing.id } });
+      await tx.employee.update({
+        where: { id: employeeId },
+        data: { status: 'ACTIVE', lastWorkingDate: null },
+      });
+    });
+
+    res.json({ message: 'Resignation request withdrawn.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+offboardingRouter.post(
+  '/initiate',
+  requirePermission(PERMISSIONS.OFFBOARDING_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          employeeId: z.string().min(1),
+          separationType: z.string().min(2).max(60).default('HR_INITIATED'),
+          resignationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          lastWorkingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          noticePeriodDays: z.number().int().min(0).max(180).default(30),
+          reason: z.string().min(5).max(1000),
+          hrRemarks: z.string().max(1000).optional(),
+        })
+        .parse(req.body);
+
+      const emp = await prisma.employee.findFirst({
+        where: { id: input.employeeId, organizationId: orgId },
+        include: { membership: { select: { role: true } } },
+      });
+      if (!emp) throw new NotFoundError('Employee not found.');
+      if (
+        req.auth!.role === Role.HR_OFFICER &&
+        (emp.membership?.role === Role.COMPANY_ADMIN || emp.membership?.role === Role.SUPER_ADMIN)
+      ) {
+        throw new ForbiddenError('HR Officers cannot initiate offboarding for Company Administrators.');
+      }
+
+      const existing = await prisma.offboardingRequest.findUnique({ where: { employeeId: emp.id } });
+      if (existing) throw new ConflictError('An offboarding request already exists for this employee.');
+
+      const created = await prisma.$transaction(async (tx) => {
+        await tx.employee.update({
+          where: { id: emp.id },
+          data: { status: 'ON_NOTICE', lastWorkingDate: new Date(`${input.lastWorkingDate}T00:00:00.000Z`) },
+        });
+        return tx.offboardingRequest.create({
+          data: {
+            organizationId: orgId,
+            employeeId: emp.id,
+            separationType: input.separationType,
+            resignationDate: input.resignationDate ? new Date(`${input.resignationDate}T00:00:00.000Z`) : new Date(),
+            proposedLastWorkingDate: new Date(`${input.lastWorkingDate}T00:00:00.000Z`),
+            lastWorkingDate: new Date(`${input.lastWorkingDate}T00:00:00.000Z`),
+            noticePeriodDays: input.noticePeriodDays,
+            reason: input.reason.trim(),
+            hrRemarks: input.hrRemarks ?? null,
+            status: OffboardingStatus.IN_CLEARANCE,
+            tasks: {
+              create: [
+                { departmentName: 'IT', title: 'Return laptop & revoke SSO/VPN access', responsibleRole: 'IT', isMandatory: true },
+                { departmentName: 'Manager', title: 'Complete Knowledge Transfer & Manager Clearance', responsibleRole: 'MANAGER', isMandatory: true },
+                { departmentName: 'HR', title: 'Complete HR Documentation & Exit Interview', responsibleRole: 'HR_OFFICER', isMandatory: true },
+                { departmentName: 'Payroll', title: 'Prepare Final Settlement', responsibleRole: 'PAYROLL_SPECIALIST', isMandatory: true },
+              ],
+            },
+          },
+          include: { employee: { select: { id: true, fullName: true, employeeCode: true, status: true } }, tasks: true },
+        });
+      });
+
+      await recordAudit({
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'OFFBOARDING_INITIATED',
+        resourceType: 'OffboardingRequest',
+        resourceId: created.id,
+      });
+
+      res.status(201).json({ request: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 offboardingRouter.patch(
   '/tasks/:taskId',
   requirePermission(PERMISSIONS.OFFBOARDING_MANAGE),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { isCompleted } = z.object({ isCompleted: z.boolean() }).parse(req.body);
+      const { isCompleted, remarks } = z
+        .object({ isCompleted: z.boolean().optional(), remarks: z.string().max(400).optional() })
+        .parse(req.body);
       const task = await prisma.offboardingTask.update({
         where: { id: String(req.params.taskId) },
         data: {
-          isCompleted,
-          completedBy: isCompleted ? req.auth!.userId : null,
-          completedAt: isCompleted ? new Date() : null,
+          ...(isCompleted !== undefined
+            ? {
+                isCompleted,
+                completedBy: isCompleted ? req.auth!.userId : null,
+                completedAt: isCompleted ? new Date() : null,
+              }
+            : {}),
+          ...(remarks !== undefined ? { remarks } : {}),
         },
       });
       res.json({ task });

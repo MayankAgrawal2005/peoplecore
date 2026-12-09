@@ -56,7 +56,7 @@ test('invalid login shows 2s auto-dismissing toast without permanent banner', as
   await expect(toast).toBeHidden({ timeout: 4500 });
 });
 
-test('Super Admin dashboard renders TechGini and all real modules without placeholders', async ({ page }) => {
+test('Super Admin dashboard renders TechNova and all real modules without placeholders', async ({ page }) => {
   const pw = getSeedPassword();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/login');
@@ -68,7 +68,7 @@ test('Super Admin dashboard renders TechGini and all real modules without placeh
   await expect(page.getByText('Platform Command Center')).toBeVisible();
 
   await page.getByRole('button', { name: 'Organizations' }).click();
-  await expect(page.getByText('TechGini')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText('TechNova', { exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText('DemoCorp Technologies')).toBeVisible();
   await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-super-admin-orgs.png` });
 
@@ -90,7 +90,7 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
     { email: 'admin@demo.peoplecore.example', urlPart: '/dashboard/company-admin', expectedText: 'Company Setup Checklist' },
     { email: 'hr@demo.peoplecore.example', urlPart: '/dashboard/hr', expectedText: 'Total Headcount' },
     { email: 'manager@demo.peoplecore.example', urlPart: '/dashboard/manager', expectedText: 'Team Leave Approvals' },
-    { email: 'payroll@demo.peoplecore.example', urlPart: '/dashboard/payroll', expectedText: 'Payroll Runs (Decimal Engine)' },
+    { email: 'payroll@demo.peoplecore.example', urlPart: '/dashboard/payroll', expectedText: 'Payroll Runs' },
     { email: 'employee@demo.peoplecore.example', urlPart: '/dashboard/employee', expectedText: 'Daily Attendance Punch' },
   ];
 
@@ -100,7 +100,16 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
     await page.fill('#password', pw);
     await page.click('button[type="submit"]');
     await page.waitForURL(`**${c.urlPart}`, { timeout: 15000 });
-    await expect(page.getByText(c.expectedText)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(c.expectedText).first()).toBeVisible({ timeout: 10000 });
+    if (c.urlPart === '/dashboard/hr') {
+      await page.getByRole('button', { name: 'Documents' }).click();
+      await expect(page.getByRole('button', { name: 'Upload Document' })).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText('Upload to Private Vault')).toHaveCount(0);
+    }
+    if (c.urlPart === '/dashboard/payroll') {
+      await page.getByRole('button', { name: 'Salary Structures' }).click();
+      await expect(page.getByRole('button', { name: 'Add Component' })).toBeVisible({ timeout: 10000 });
+    }
     if (c.urlPart === '/dashboard/company-admin') {
       await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-company-admin.png` });
       await page.getByRole('button', { name: 'Staff Invitations' }).click();

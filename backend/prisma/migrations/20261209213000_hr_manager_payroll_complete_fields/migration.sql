@@ -1,0 +1,127 @@
+-- AlterEnum
+ALTER TYPE "CalcMode" ADD VALUE IF NOT EXISTS 'PAYROLL_RULE';
+
+-- AlterTable Employee
+ALTER TABLE "Employee"
+  ADD COLUMN IF NOT EXISTS "dateOfBirth" DATE,
+  ADD COLUMN IF NOT EXISTS "address" TEXT,
+  ADD COLUMN IF NOT EXISTS "probationEndDate" DATE;
+
+-- AlterTable OnboardingTemplate
+ALTER TABLE "OnboardingTemplate"
+  ADD COLUMN IF NOT EXISTS "applicableDepartmentId" TEXT,
+  ADD COLUMN IF NOT EXISTS "applicableEmploymentType" "EmploymentType";
+
+-- AlterTable OnboardingTask
+ALTER TABLE "OnboardingTask"
+  ADD COLUMN IF NOT EXISTS "normalizedTitle" TEXT,
+  ADD COLUMN IF NOT EXISTS "responsibility" TEXT NOT NULL DEFAULT 'EMPLOYEE',
+  ADD COLUMN IF NOT EXISTS "requiresVerification" BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS "submittedAt" TIMESTAMP(3);
+
+UPDATE "OnboardingTask"
+SET "normalizedTitle" = LOWER(TRIM(REGEXP_REPLACE("title", '\s+', ' ', 'g')))
+WHERE "normalizedTitle" IS NULL;
+
+-- AlterTable SalaryComponent
+ALTER TABLE "SalaryComponent"
+  ADD COLUMN IF NOT EXISTS "calcBase" TEXT,
+  ADD COLUMN IF NOT EXISTS "description" TEXT,
+  ADD COLUMN IF NOT EXISTS "frequency" TEXT NOT NULL DEFAULT 'RECURRING',
+  ADD COLUMN IF NOT EXISTS "isProratable" BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS "effectiveFrom" DATE,
+  ADD COLUMN IF NOT EXISTS "effectiveTo" DATE;
+
+-- AlterTable SalaryStructure
+ALTER TABLE "SalaryStructure"
+  ADD COLUMN IF NOT EXISTS "code" TEXT,
+  ADD COLUMN IF NOT EXISTS "description" TEXT,
+  ADD COLUMN IF NOT EXISTS "currency" TEXT NOT NULL DEFAULT 'INR',
+  ADD COLUMN IF NOT EXISTS "payFrequency" TEXT NOT NULL DEFAULT 'MONTHLY',
+  ADD COLUMN IF NOT EXISTS "departmentId" TEXT,
+  ADD COLUMN IF NOT EXISTS "designationId" TEXT,
+  ADD COLUMN IF NOT EXISTS "effectiveTo" DATE,
+  ADD COLUMN IF NOT EXISTS "prorationMethod" TEXT NOT NULL DEFAULT 'CALENDAR_DAYS',
+  ADD COLUMN IF NOT EXISTS "overtimeRule" TEXT;
+
+-- AlterTable EmployeeSalaryStructure
+ALTER TABLE "EmployeeSalaryStructure"
+  ADD COLUMN IF NOT EXISTS "overridesJson" JSONB,
+  ADD COLUMN IF NOT EXISTS "revisionReason" TEXT,
+  ADD COLUMN IF NOT EXISTS "isActive" BOOLEAN NOT NULL DEFAULT true;
+
+-- AlterTable PayrollPeriod
+ALTER TABLE "PayrollPeriod"
+  ADD COLUMN IF NOT EXISTS "name" TEXT,
+  ADD COLUMN IF NOT EXISTS "cutoffDate" DATE,
+  ADD COLUMN IF NOT EXISTS "payDate" DATE,
+  ADD COLUMN IF NOT EXISTS "prorationMethod" TEXT NOT NULL DEFAULT 'CALENDAR_DAYS',
+  ADD COLUMN IF NOT EXISTS "notes" TEXT;
+
+-- AlterTable PayrollRun
+ALTER TABLE "PayrollRun"
+  ADD COLUMN IF NOT EXISTS "description" TEXT,
+  ADD COLUMN IF NOT EXISTS "runType" TEXT NOT NULL DEFAULT 'REGULAR',
+  ADD COLUMN IF NOT EXISTS "notes" TEXT;
+
+-- AlterTable PerformanceCycle
+ALTER TABLE "PerformanceCycle"
+  ADD COLUMN IF NOT EXISTS "description" TEXT,
+  ADD COLUMN IF NOT EXISTS "applicableDepartmentIds" TEXT[] DEFAULT ARRAY[]::TEXT[],
+  ADD COLUMN IF NOT EXISTS "goalDeadline" DATE,
+  ADD COLUMN IF NOT EXISTS "selfAssessmentDeadline" DATE,
+  ADD COLUMN IF NOT EXISTS "managerReviewDeadline" DATE,
+  ADD COLUMN IF NOT EXISTS "hrReviewRequired" BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS "ratingScaleMax" INTEGER NOT NULL DEFAULT 5,
+  ADD COLUMN IF NOT EXISTS "status" TEXT NOT NULL DEFAULT 'ACTIVE';
+
+-- AlterTable PerformanceGoal
+ALTER TABLE "PerformanceGoal"
+  ADD COLUMN IF NOT EXISTS "measurementType" TEXT NOT NULL DEFAULT 'PERCENTAGE',
+  ADD COLUMN IF NOT EXISTS "targetValue" DECIMAL(12,2) NOT NULL DEFAULT 100,
+  ADD COLUMN IF NOT EXISTS "currentProgress" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "unit" TEXT,
+  ADD COLUMN IF NOT EXISTS "startDate" DATE,
+  ADD COLUMN IF NOT EXISTS "priority" TEXT NOT NULL DEFAULT 'MEDIUM',
+  ADD COLUMN IF NOT EXISTS "weightagePct" DECIMAL(5,2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "status" TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+  ADD COLUMN IF NOT EXISTS "managerFeedback" TEXT;
+
+-- AlterTable PerformanceReview
+ALTER TABLE "PerformanceReview"
+  ADD COLUMN IF NOT EXISTS "reviewPeriod" TEXT,
+  ADD COLUMN IF NOT EXISTS "goalCompletionSummary" TEXT,
+  ADD COLUMN IF NOT EXISTS "challenges" TEXT,
+  ADD COLUMN IF NOT EXISTS "strengths" TEXT,
+  ADD COLUMN IF NOT EXISTS "areasForImprovement" TEXT,
+  ADD COLUMN IF NOT EXISTS "developmentPlan" TEXT;
+
+-- AlterTable Document
+ALTER TABLE "Document"
+  ADD COLUMN IF NOT EXISTS "description" TEXT,
+  ADD COLUMN IF NOT EXISTS "expiryDate" DATE,
+  ADD COLUMN IF NOT EXISTS "employeeVisible" BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS "acknowledgementRequired" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "acknowledgedAt" TIMESTAMP(3),
+  ADD COLUMN IF NOT EXISTS "verificationRequired" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "rejectionReason" TEXT,
+  ADD COLUMN IF NOT EXISTS "onboardingTaskId" TEXT,
+  ADD COLUMN IF NOT EXISTS "policyCategory" TEXT,
+  ADD COLUMN IF NOT EXISTS "policyVersion" TEXT,
+  ADD COLUMN IF NOT EXISTS "effectiveDate" DATE,
+  ADD COLUMN IF NOT EXISTS "applicableDepartmentIds" TEXT[] DEFAULT ARRAY[]::TEXT[],
+  ADD COLUMN IF NOT EXISTS "aiIndexed" BOOLEAN NOT NULL DEFAULT false;
+
+-- AlterTable OffboardingRequest
+ALTER TABLE "OffboardingRequest"
+  ADD COLUMN IF NOT EXISTS "separationType" TEXT NOT NULL DEFAULT 'RESIGNATION',
+  ADD COLUMN IF NOT EXISTS "proposedLastWorkingDate" DATE,
+  ADD COLUMN IF NOT EXISTS "noticePeriodDays" INTEGER NOT NULL DEFAULT 30,
+  ADD COLUMN IF NOT EXISTS "hrRemarks" TEXT,
+  ADD COLUMN IF NOT EXISTS "exitInterviewDate" DATE;
+
+-- AlterTable OffboardingTask
+ALTER TABLE "OffboardingTask"
+  ADD COLUMN IF NOT EXISTS "responsibleRole" TEXT NOT NULL DEFAULT 'HR_OFFICER',
+  ADD COLUMN IF NOT EXISTS "dueDate" DATE,
+  ADD COLUMN IF NOT EXISTS "remarks" TEXT;

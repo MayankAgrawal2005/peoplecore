@@ -129,7 +129,14 @@ export function AttendancePanel({ showAll = false, canApproveCorrections = false
       {isLoading ? (
         <TableSkeleton rows={4} cols={5} />
       ) : records.length === 0 ? (
-        <EmptyState title="No attendance records yet" description="Check in at the start of your shift to begin tracking attendance." />
+        <EmptyState
+          title="No attendance records yet"
+          description={
+            showAll
+              ? 'Employee attendance records will appear here after employees begin recording their attendance.'
+              : 'Check in at the start of your shift to begin tracking attendance.'
+          }
+        />
       ) : (
         <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
           <div className="overflow-x-auto">

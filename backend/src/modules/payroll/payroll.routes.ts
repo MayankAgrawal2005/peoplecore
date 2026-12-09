@@ -27,8 +27,9 @@ payrollRouter.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const components = await prisma.salaryComponent.findMany({
-        where: { organizationId: req.auth!.orgId!, isActive: true },
-        orderBy: { componentType: 'asc' },
+        where: { organizationId: req.auth!.orgId! },
+        include: { _count: { select: { structureItems: true } } },
+        orderBy: [{ componentType: 'asc' }, { code: 'asc' }],
       });
       res.json({ components });
     } catch (err) {
@@ -37,30 +38,122 @@ payrollRouter.get(
   }
 );
 
+const componentSchema = z.object({
+  name: z.string().min(2).max(80),
+  code: z.string().min(2).max(24),
+  componentType: z.nativeEnum(ComponentType),
+  calcMode: z.nativeEnum(CalcMode).default(CalcMode.FIXED),
+  calcBase: z.string().max(32).optional().nullable(),
+  defaultValue: z.number().min(0),
+  description: z.string().max(400).optional().nullable(),
+  frequency: z.enum(['RECURRING', 'ONE_TIME']).default('RECURRING'),
+  isProratable: z.boolean().default(true),
+  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  isTaxableDemo: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+});
+
 payrollRouter.post(
   '/components',
   requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const input = z
-        .object({
-          name: z.string().min(2).max(80),
-          code: z.string().min(2).max(24),
-          componentType: z.nativeEnum(ComponentType),
-          calcMode: z.nativeEnum(CalcMode).default(CalcMode.FIXED),
-          defaultValue: z.number().min(0),
-          isTaxableDemo: z.boolean().default(true),
-        })
-        .parse(req.body);
+      const input = componentSchema.parse(req.body);
+      const code = input.code.trim().toUpperCase();
+      if (input.calcBase && input.calcBase.toUpperCase() === code) {
+        throw new BadRequestError('A salary component cannot reference itself as calculation base.');
+      }
 
       const component = await prisma.salaryComponent.create({
         data: {
           organizationId: req.auth!.orgId!,
-          ...input,
-          code: input.code.trim().toUpperCase(),
+          name: input.name.trim(),
+          code,
+          componentType: input.componentType,
+          calcMode: input.calcMode,
+          calcBase: input.calcBase ? input.calcBase.trim().toUpperCase() : null,
+          defaultValue: input.defaultValue,
+          description: input.description ?? null,
+          frequency: input.frequency,
+          isProratable: input.isProratable,
+          effectiveFrom: input.effectiveFrom ? new Date(`${input.effectiveFrom}T00:00:00.000Z`) : null,
+          effectiveTo: input.effectiveTo ? new Date(`${input.effectiveTo}T00:00:00.000Z`) : null,
+          isTaxableDemo: input.isTaxableDemo,
+          isActive: input.isActive,
         },
       });
       res.status(201).json({ component });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.patch(
+  '/components/:id',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.salaryComponent.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!existing) throw new NotFoundError('Salary component not found');
+
+      const input = componentSchema.partial().parse(req.body);
+      const nextCode = input.code ? input.code.trim().toUpperCase() : existing.code;
+      if (input.calcBase && input.calcBase.toUpperCase() === nextCode) {
+        throw new BadRequestError('A salary component cannot reference itself as calculation base.');
+      }
+
+      const component = await prisma.salaryComponent.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.name ? { name: input.name.trim() } : {}),
+          ...(input.code ? { code: nextCode } : {}),
+          ...(input.componentType ? { componentType: input.componentType } : {}),
+          ...(input.calcMode ? { calcMode: input.calcMode } : {}),
+          ...(input.calcBase !== undefined ? { calcBase: input.calcBase ? input.calcBase.toUpperCase() : null } : {}),
+          ...(input.defaultValue !== undefined ? { defaultValue: input.defaultValue } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.frequency ? { frequency: input.frequency } : {}),
+          ...(input.isProratable !== undefined ? { isProratable: input.isProratable } : {}),
+          ...(input.effectiveFrom !== undefined
+            ? { effectiveFrom: input.effectiveFrom ? new Date(`${input.effectiveFrom}T00:00:00.000Z`) : null }
+            : {}),
+          ...(input.effectiveTo !== undefined
+            ? { effectiveTo: input.effectiveTo ? new Date(`${input.effectiveTo}T00:00:00.000Z`) : null }
+            : {}),
+          ...(input.isTaxableDemo !== undefined ? { isTaxableDemo: input.isTaxableDemo } : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        },
+      });
+      res.json({ component });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.delete(
+  '/components/:id',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.salaryComponent.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { _count: { select: { structureItems: true } } },
+      });
+      if (!existing) throw new NotFoundError('Salary component not found');
+      if (existing._count.structureItems > 0) {
+        throw new BadRequestError(
+          `Cannot delete component "${existing.name}" because it is used in ${existing._count.structureItems} salary structure(s).`
+        );
+      }
+      await prisma.salaryComponent.delete({ where: { id: existing.id } });
+      res.json({ message: 'Salary component deleted.' });
     } catch (err) {
       next(err);
     }
@@ -75,7 +168,10 @@ payrollRouter.get(
     try {
       const structures = await prisma.salaryStructure.findMany({
         where: { organizationId: req.auth!.orgId! },
-        include: { items: { include: { salaryComponent: true } } },
+        include: {
+          items: { include: { salaryComponent: true } },
+          _count: { select: { employeeSalaries: true } },
+        },
         orderBy: [{ name: 'asc' }, { version: 'desc' }],
       });
       res.json({ structures });
@@ -85,26 +181,36 @@ payrollRouter.get(
   }
 );
 
+const structureSchema = z.object({
+  name: z.string().min(2).max(100),
+  code: z.string().min(2).max(30).optional().nullable(),
+  description: z.string().max(400).optional().nullable(),
+  currency: z.string().min(3).max(10).default('INR'),
+  payFrequency: z.string().default('MONTHLY'),
+  departmentId: z.string().optional().nullable(),
+  designationId: z.string().optional().nullable(),
+  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  prorationMethod: z.enum(['CALENDAR_DAYS', 'WORKING_DAYS', 'FIXED_30']).default('CALENDAR_DAYS'),
+  overtimeRule: z.string().max(200).optional().nullable(),
+  isActive: z.boolean().default(true),
+  items: z
+    .array(
+      z.object({
+        salaryComponentId: z.string().min(1),
+        amountOrPercent: z.number().min(0),
+      })
+    )
+    .min(1),
+});
+
 payrollRouter.post(
   '/structures',
   requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const orgId = req.auth!.orgId!;
-      const input = z
-        .object({
-          name: z.string().min(2).max(100),
-          effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          items: z
-            .array(
-              z.object({
-                salaryComponentId: z.string().min(1),
-                amountOrPercent: z.number().min(0),
-              })
-            )
-            .min(1),
-        })
-        .parse(req.body);
+      const input = structureSchema.parse(req.body);
 
       const latest = await prisma.salaryStructure.findFirst({
         where: { organizationId: orgId, name: input.name.trim() },
@@ -115,8 +221,18 @@ payrollRouter.post(
         data: {
           organizationId: orgId,
           name: input.name.trim(),
+          code: input.code ? input.code.trim().toUpperCase() : null,
+          description: input.description ?? null,
+          currency: input.currency,
+          payFrequency: input.payFrequency,
+          departmentId: input.departmentId || null,
+          designationId: input.designationId || null,
           version: (latest?.version ?? 0) + 1,
           effectiveFrom: new Date(`${input.effectiveFrom}T00:00:00.000Z`),
+          effectiveTo: input.effectiveTo ? new Date(`${input.effectiveTo}T00:00:00.000Z`) : null,
+          prorationMethod: input.prorationMethod,
+          overtimeRule: input.overtimeRule ?? null,
+          isActive: input.isActive,
           items: {
             create: input.items.map((i) => ({
               salaryComponentId: i.salaryComponentId,
@@ -124,7 +240,10 @@ payrollRouter.post(
             })),
           },
         },
-        include: { items: { include: { salaryComponent: true } } },
+        include: {
+          items: { include: { salaryComponent: true } },
+          _count: { select: { employeeSalaries: true } },
+        },
       });
 
       await recordAudit({
@@ -145,6 +264,114 @@ payrollRouter.post(
   }
 );
 
+payrollRouter.patch(
+  '/structures/:id',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.salaryStructure.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!existing) throw new NotFoundError('Salary structure not found');
+
+      const input = structureSchema.partial().parse(req.body);
+      const structure = await prisma.$transaction(async (tx) => {
+        if (input.items) {
+          await tx.salaryStructureItem.deleteMany({ where: { salaryStructureId: existing.id } });
+          await tx.salaryStructureItem.createMany({
+            data: input.items.map((i) => ({
+              salaryStructureId: existing.id,
+              salaryComponentId: i.salaryComponentId,
+              amountOrPercent: i.amountOrPercent,
+            })),
+          });
+        }
+        return tx.salaryStructure.update({
+          where: { id: existing.id },
+          data: {
+            ...(input.name ? { name: input.name.trim() } : {}),
+            ...(input.code !== undefined ? { code: input.code ? input.code.trim().toUpperCase() : null } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.currency ? { currency: input.currency } : {}),
+            ...(input.payFrequency ? { payFrequency: input.payFrequency } : {}),
+            ...(input.departmentId !== undefined ? { departmentId: input.departmentId || null } : {}),
+            ...(input.designationId !== undefined ? { designationId: input.designationId || null } : {}),
+            ...(input.effectiveFrom ? { effectiveFrom: new Date(`${input.effectiveFrom}T00:00:00.000Z`) } : {}),
+            ...(input.effectiveTo !== undefined
+              ? { effectiveTo: input.effectiveTo ? new Date(`${input.effectiveTo}T00:00:00.000Z`) : null }
+              : {}),
+            ...(input.prorationMethod ? { prorationMethod: input.prorationMethod } : {}),
+            ...(input.overtimeRule !== undefined ? { overtimeRule: input.overtimeRule } : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+          include: {
+            items: { include: { salaryComponent: true } },
+            _count: { select: { employeeSalaries: true } },
+          },
+        });
+      });
+      res.json({ structure });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.delete(
+  '/structures/:id',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.salaryStructure.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { _count: { select: { employeeSalaries: true } } },
+      });
+      if (!existing) throw new NotFoundError('Salary structure not found');
+      if (existing._count.employeeSalaries > 0) {
+        throw new BadRequestError(
+          `Cannot delete structure "${existing.name}" because it is assigned to ${existing._count.employeeSalaries} employee(s).`
+        );
+      }
+      await prisma.salaryStructure.delete({ where: { id: existing.id } });
+      res.json({ message: 'Salary structure deleted.' });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.get(
+  '/assignments',
+  requirePermission(PERMISSIONS.SALARY_READ_ALL),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const assignments = await prisma.employeeSalaryStructure.findMany({
+        where: { organizationId: req.auth!.orgId! },
+        include: {
+          employee: {
+            select: {
+              id: true,
+              fullName: true,
+              employeeCode: true,
+              department: { select: { name: true } },
+              designation: { select: { title: true } },
+            },
+          },
+          salaryStructure: {
+            include: { items: { include: { salaryComponent: true } } },
+          },
+        },
+        orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+      });
+      res.json({ assignments });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 payrollRouter.post(
   '/structures/assign',
   requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
@@ -155,29 +382,173 @@ payrollRouter.post(
         .object({
           employeeId: z.string().min(1),
           salaryStructureId: z.string().min(1),
-          monthlyCtc: z.number().positive(),
+          monthlyCtc: z.number().positive().optional(),
           effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+          revisionReason: z.string().max(300).optional().nullable(),
+          overridesJson: z.record(z.number().min(0)).optional().nullable(),
         })
         .parse(req.body);
+
+      const structure = await prisma.salaryStructure.findFirst({
+        where: { id: input.salaryStructureId, organizationId: orgId },
+        include: { items: { include: { salaryComponent: true } } },
+      });
+      if (!structure) throw new NotFoundError('Salary structure not found');
+
+      // Compute monthly gross from structure items if monthlyCtc is omitted
+      let computedGross = input.monthlyCtc ?? 0;
+      if (!input.monthlyCtc) {
+        const basicItem = structure.items.find((i) => i.salaryComponent.code === 'BASIC');
+        const basicAmt = basicItem ? Number(input.overridesJson?.['BASIC'] ?? basicItem.amountOrPercent) : 0;
+        for (const item of structure.items) {
+          if (item.salaryComponent.componentType !== 'EARNING') continue;
+          const val = Number(input.overridesJson?.[item.salaryComponent.code] ?? item.amountOrPercent);
+          if (item.salaryComponent.calcMode === 'FIXED') computedGross += val;
+          else if (item.salaryComponent.calcMode === 'PERCENT_OF_BASIC') computedGross += (basicAmt * val) / 100;
+        }
+      }
 
       const effFrom = new Date(`${input.effectiveFrom}T00:00:00.000Z`);
       const assigned = await prisma.$transaction(async (tx) => {
         await tx.employeeSalaryStructure.updateMany({
           where: { organizationId: orgId, employeeId: input.employeeId, effectiveTo: null },
-          data: { effectiveTo: effFrom },
+          data: { effectiveTo: effFrom, isActive: false },
         });
         return tx.employeeSalaryStructure.create({
           data: {
             organizationId: orgId,
             employeeId: input.employeeId,
             salaryStructureId: input.salaryStructureId,
-            monthlyCtc: input.monthlyCtc,
+            monthlyCtc: Math.max(1, computedGross),
+            overridesJson: input.overridesJson ?? Prisma.JsonNull,
+            revisionReason: input.revisionReason ?? null,
             effectiveFrom: effFrom,
+            effectiveTo: input.effectiveTo ? new Date(`${input.effectiveTo}T00:00:00.000Z`) : null,
+            isActive: true,
+          },
+          include: {
+            employee: { select: { id: true, fullName: true, employeeCode: true } },
+            salaryStructure: true,
           },
         });
       });
 
       res.status(201).json({ assignment: assigned });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.delete(
+  '/assignments/:id',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const existing = await prisma.employeeSalaryStructure.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!existing) throw new NotFoundError('Salary assignment not found');
+      await prisma.employeeSalaryStructure.delete({ where: { id: existing.id } });
+      res.json({ message: 'Salary assignment deleted.' });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Payroll Periods
+payrollRouter.get(
+  '/periods',
+  requirePermission(PERMISSIONS.ANALYTICS_PAYROLL_READ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const periods = await prisma.payrollPeriod.findMany({
+        where: { organizationId: req.auth!.orgId! },
+        include: { runs: { select: { id: true, status: true, totalGross: true, totalNet: true, exceptionCount: true } } },
+        orderBy: [{ year: 'desc' }, { month: 'desc' }],
+      });
+      res.json({ periods });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/periods',
+  requirePermission(PERMISSIONS.PAYROLL_PREPARE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          name: z.string().min(2).max(100).optional(),
+          year: z.number().int().min(2020).max(2100),
+          month: z.number().int().min(1).max(12),
+          startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          cutoffDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+          payDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+          prorationMethod: z.enum(['CALENDAR_DAYS', 'WORKING_DAYS', 'FIXED_30']).default('CALENDAR_DAYS'),
+          notes: z.string().max(400).optional().nullable(),
+        })
+        .parse(req.body);
+
+      const start = input.startDate
+        ? new Date(`${input.startDate}T00:00:00.000Z`)
+        : new Date(Date.UTC(input.year, input.month - 1, 1));
+      const end = input.endDate
+        ? new Date(`${input.endDate}T00:00:00.000Z`)
+        : new Date(Date.UTC(input.year, input.month, 0));
+
+      const period = await prisma.payrollPeriod.upsert({
+        where: { organizationId_year_month: { organizationId: orgId, year: input.year, month: input.month } },
+        create: {
+          organizationId: orgId,
+          name: input.name || `${input.year}-${String(input.month).padStart(2, '0')}`,
+          year: input.year,
+          month: input.month,
+          startDate: start,
+          endDate: end,
+          cutoffDate: input.cutoffDate ? new Date(`${input.cutoffDate}T00:00:00.000Z`) : null,
+          payDate: input.payDate ? new Date(`${input.payDate}T00:00:00.000Z`) : null,
+          prorationMethod: input.prorationMethod,
+          notes: input.notes ?? null,
+        },
+        update: {
+          name: input.name || `${input.year}-${String(input.month).padStart(2, '0')}`,
+          cutoffDate: input.cutoffDate ? new Date(`${input.cutoffDate}T00:00:00.000Z`) : null,
+          payDate: input.payDate ? new Date(`${input.payDate}T00:00:00.000Z`) : null,
+          prorationMethod: input.prorationMethod,
+          notes: input.notes ?? null,
+        },
+      });
+      res.status(201).json({ period });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.delete(
+  '/periods/:id',
+  requirePermission(PERMISSIONS.PAYROLL_PREPARE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const period = await prisma.payrollPeriod.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { _count: { select: { runs: true } } },
+      });
+      if (!period) throw new NotFoundError('Payroll period not found');
+      if (period._count.runs > 0 || period.status !== PayrollStatus.DRAFT) {
+        throw new BadRequestError('Cannot delete a payroll period that already has payroll runs.');
+      }
+      await prisma.payrollPeriod.delete({ where: { id: period.id } });
+      res.json({ message: 'Payroll period deleted.' });
     } catch (err) {
       next(err);
     }

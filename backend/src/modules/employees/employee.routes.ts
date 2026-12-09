@@ -1,10 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { EmployeeStatus, Role } from '@prisma/client';
+import { EmployeeStatus, EmploymentType, Role } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { assertCanManageEmployee, requireAuth, requirePermission, requireTenant } from '../../middleware/auth';
 import { PERMISSIONS, hasPermission } from '../../security/permissions';
-import { BadRequestError, NotFoundError } from '../../utils/errors';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { recordAudit } from '../../services/audit.service';
 
 export const employeeRouter = Router();
@@ -143,6 +143,47 @@ employeeRouter.get('/hierarchy', async (req: Request, res: Response, next: NextF
   }
 });
 
+employeeRouter.patch('/me/profile', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const empId = req.auth!.employeeId;
+    if (!empId) throw new NotFoundError('Employee profile not found');
+    const input = z
+      .object({
+        fullName: z.string().min(2).max(120).optional(),
+        phone: z.string().max(30).optional().nullable(),
+        dateOfBirth: z.string().optional().nullable(),
+        address: z.string().max(300).optional().nullable(),
+        emergencyContact: z
+          .object({
+            name: z.string().min(1),
+            relation: z.string().min(1),
+            phone: z.string().min(5),
+          })
+          .optional()
+          .nullable(),
+      })
+      .parse(req.body);
+
+    const updated = await prisma.employee.update({
+      where: { id: empId },
+      data: {
+        ...(input.fullName ? { fullName: input.fullName.trim() } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone } : {}),
+        ...(input.dateOfBirth !== undefined
+          ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
+          : {}),
+        ...(input.address !== undefined ? { address: input.address } : {}),
+        ...(input.emergencyContact !== undefined
+          ? { emergencyContact: input.emergencyContact === null ? undefined : input.emergencyContact }
+          : {}),
+      },
+    });
+    res.json({ employee: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
 employeeRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
     await assertCanManageEmployee(req.auth!, String(req.params.id));
@@ -155,9 +196,17 @@ employeeRouter.get('/:id', async (req: Request, res: Response, next: NextFunctio
       include: {
         department: true,
         designation: true,
+        membership: { select: { id: true, role: true, isActive: true } },
         reportingManager: { select: { id: true, fullName: true, employeeCode: true } },
         employmentHistory: { orderBy: { effectiveDate: 'desc' }, take: 20 },
         shiftAssignments: { include: { shift: true }, orderBy: { effectiveFrom: 'desc' }, take: 5 },
+        onboardingTasks: { orderBy: { createdAt: 'asc' }, take: 30 },
+        documents: {
+          select: { id: true, title: true, category: true, status: true, fileName: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        },
+        leaveBalances: { include: { leaveType: true }, orderBy: { year: 'desc' }, take: 10 },
         ...(canSeeSalary
           ? {
               salaryStructures: {
@@ -185,17 +234,32 @@ employeeRouter.patch(
       const orgId = req.auth!.orgId!;
       const existing = await prisma.employee.findFirst({
         where: { id: String(req.params.id), organizationId: orgId },
+        include: { membership: { select: { role: true } } },
       });
       if (!existing) throw new NotFoundError('Employee not found');
+
+      if (
+        req.auth!.role === 'HR_OFFICER' &&
+        (existing.membership?.role === 'COMPANY_ADMIN' || existing.membership?.role === 'SUPER_ADMIN')
+      ) {
+        throw new ForbiddenError('HR Officers cannot modify Company Administrator accounts.');
+      }
 
       const input = z
         .object({
           fullName: z.string().min(2).max(120).optional(),
           phone: z.string().max(30).optional().nullable(),
+          dateOfBirth: z.string().optional().nullable(),
+          address: z.string().max(300).optional().nullable(),
           workLocation: z.string().max(120).optional().nullable(),
           departmentId: z.string().optional().nullable(),
           designationId: z.string().optional().nullable(),
           reportingManagerId: z.string().optional().nullable(),
+          employmentType: z.nativeEnum(EmploymentType).optional(),
+          joiningDate: z.string().optional(),
+          probationEndDate: z.string().optional().nullable(),
+          shiftId: z.string().optional().nullable(),
+          effectiveDate: z.string().optional(),
           status: z.nativeEnum(EmployeeStatus).optional(),
           emergencyContact: z
             .object({
@@ -203,16 +267,34 @@ employeeRouter.patch(
               relation: z.string().min(1),
               phone: z.string().min(5),
             })
-            .optional(),
+            .optional()
+            .nullable(),
         })
         .parse(req.body);
 
+      const effectiveDeptId = input.departmentId !== undefined ? input.departmentId : existing.departmentId;
+      if (input.designationId) {
+        const desig = await prisma.designation.findFirst({
+          where: { id: input.designationId, organizationId: orgId },
+          select: { id: true, departmentId: true },
+        });
+        if (!desig) throw new BadRequestError('Designation not found in this organization.');
+        if (desig.departmentId && effectiveDeptId && desig.departmentId !== effectiveDeptId) {
+          throw new BadRequestError('Selected designation does not belong to the selected department.');
+        }
+      }
+
       if (input.reportingManagerId) {
         const manager = await prisma.employee.findFirst({
-          where: { id: input.reportingManagerId, organizationId: orgId },
+          where: {
+            id: input.reportingManagerId,
+            organizationId: orgId,
+            status: 'ACTIVE',
+            membership: { isActive: true, role: 'MANAGER' },
+          },
         });
         if (!manager) {
-          throw new BadRequestError('Reporting manager not found in this organization.');
+          throw new BadRequestError('Reporting manager must be an active, activated Manager in this organization.');
         }
         if (await wouldCreateReportingCycle(orgId, existing.id, input.reportingManagerId)) {
           throw new BadRequestError('Invalid reporting relationship: would create a reporting cycle or self-reporting.');
@@ -230,23 +312,59 @@ employeeRouter.patch(
         const emp = await tx.employee.update({
           where: { id: existing.id },
           data: {
-            ...(input.fullName ? { fullName: input.fullName } : {}),
+            ...(input.fullName ? { fullName: input.fullName.trim() } : {}),
             ...(input.phone !== undefined ? { phone: input.phone } : {}),
+            ...(input.dateOfBirth !== undefined
+              ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
+              : {}),
+            ...(input.address !== undefined ? { address: input.address } : {}),
             ...(input.workLocation !== undefined ? { workLocation: input.workLocation } : {}),
             ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
             ...(input.designationId !== undefined ? { designationId: input.designationId } : {}),
             ...(input.reportingManagerId !== undefined ? { reportingManagerId: input.reportingManagerId } : {}),
+            ...(input.employmentType ? { employmentType: input.employmentType } : {}),
+            ...(input.joiningDate ? { joiningDate: new Date(input.joiningDate) } : {}),
+            ...(input.probationEndDate !== undefined
+              ? { probationEndDate: input.probationEndDate ? new Date(input.probationEndDate) : null }
+              : {}),
             ...(input.status ? { status: input.status } : {}),
-            ...(input.emergencyContact ? { emergencyContact: input.emergencyContact } : {}),
+            ...(input.emergencyContact !== undefined
+              ? { emergencyContact: input.emergencyContact === null ? undefined : input.emergencyContact }
+              : {}),
           },
         });
 
-        if (input.departmentId !== undefined || input.designationId !== undefined || input.status) {
+        if (input.shiftId) {
+          const shift = await tx.shift.findFirst({ where: { id: input.shiftId, organizationId: orgId } });
+          if (!shift) throw new BadRequestError('Assigned shift not found in this organization.');
+          const effDate = input.effectiveDate ? new Date(input.effectiveDate) : new Date();
+          await tx.shiftAssignment.updateMany({
+            where: { employeeId: existing.id, effectiveTo: null },
+            data: { effectiveTo: effDate },
+          });
+          await tx.shiftAssignment.create({
+            data: {
+              organizationId: orgId,
+              employeeId: existing.id,
+              shiftId: shift.id,
+              effectiveFrom: effDate,
+            },
+          });
+        }
+
+        if (
+          input.departmentId !== undefined ||
+          input.designationId !== undefined ||
+          input.reportingManagerId !== undefined ||
+          input.shiftId ||
+          input.status
+        ) {
           await tx.employmentHistory.create({
             data: {
               organizationId: orgId,
               employeeId: existing.id,
               eventType: input.status ? 'STATUS_CHANGE' : 'PROFILE_TRANSFER',
+              effectiveDate: input.effectiveDate ? new Date(input.effectiveDate) : new Date(),
               previousValue: {
                 departmentId: existing.departmentId,
                 designationId: existing.designationId,
@@ -257,7 +375,6 @@ employeeRouter.patch(
                 designationId: emp.designationId,
                 status: emp.status,
               },
-              effectiveDate: new Date(),
               createdBy: req.auth!.userId,
             },
           });

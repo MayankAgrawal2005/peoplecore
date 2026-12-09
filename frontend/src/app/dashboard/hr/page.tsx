@@ -10,6 +10,7 @@ import {
   FileText,
   LayoutDashboard,
   Mail,
+  User,
   UserMinus,
   Users,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import { DocumentsPanel } from '@/features/DocumentsPanel';
 import { AnalyticsPanel } from '@/features/AnalyticsPanel';
 import { PerformancePanel } from '@/features/PerformancePanel';
 import { OffboardingPanel, OnboardingPanel } from '@/features/OnboardingOffboardingPanel';
+import { MyWorkspacePanel } from '@/features/MyWorkspacePanel';
 
 const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -34,6 +36,7 @@ const NAV: NavItem[] = [
   { id: 'documents', label: 'Documents', icon: FileText },
   { id: 'offboarding', label: 'Offboarding', icon: UserMinus },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'my-workspace', label: 'My Workspace', icon: User },
 ];
 
 export default function HRDashboard() {
@@ -52,11 +55,12 @@ export default function HRDashboard() {
       {tab === 'invitations' && <InvitationsPanel allowStaffRoles={false} />}
       {tab === 'onboarding' && <OnboardingPanel isHr />}
       {tab === 'attendance' && <AttendancePanel showAll canApproveCorrections />}
-      {tab === 'leave' && <LeavePanel canApprove />}
+      {tab === 'leave' && <LeavePanel canApprove heading="Employee Leave Requests" />}
       {tab === 'performance' && <PerformancePanel mode="HR" />}
       {tab === 'documents' && <DocumentsPanel />}
       {tab === 'offboarding' && <OffboardingPanel isHr />}
       {tab === 'analytics' && <AnalyticsPanel />}
+      {tab === 'my-workspace' && <MyWorkspacePanel />}
     </DashboardShell>
   );
 }
