@@ -1,0 +1,37 @@
+{
+  "info": {
+    "name": "PeopleCore HRMS API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000/api/v1" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+    },
+    {
+      "name": "Login",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/auth/login",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"admin@demo.peoplecore.example\",\"password\":\"\"}" }
+      }
+    },
+    {
+      "name": "Workforce Analytics",
+      "request": { "method": "GET", "url": "{{baseUrl}}/analytics/workforce" }
+    },
+    {
+      "name": "AI HR Assistant Chat",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/ai/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"message\":\"How many casual leaves do employees get?\"}" }
+      }
+    }
+  ]
+}
