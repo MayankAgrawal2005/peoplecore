@@ -92,6 +92,28 @@ attendanceRouter.post(
   }
 );
 
+attendanceRouter.delete(
+  '/shifts/:id',
+  requirePermission(PERMISSIONS.SHIFT_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const shift = await prisma.shift.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { _count: { select: { assignments: true } } },
+      });
+      if (!shift) throw new NotFoundError('Shift not found');
+      if (shift._count.assignments > 0) {
+        throw new ConflictError('Cannot delete a shift with existing employee assignments.');
+      }
+      await prisma.shift.delete({ where: { id: shift.id } });
+      res.json({ message: 'Shift deleted.' });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 attendanceRouter.post(
   '/shifts/assign',
   requirePermission(PERMISSIONS.SHIFT_MANAGE),

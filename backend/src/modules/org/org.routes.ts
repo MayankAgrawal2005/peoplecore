@@ -171,6 +171,38 @@ orgRouter.delete(
   }
 );
 
+orgRouter.patch(
+  '/departments/:id',
+  requirePermission(PERMISSIONS.DEPT_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          name: z.string().min(2).max(80).optional(),
+          code: z.string().min(2).max(20).optional(),
+          parentId: z.string().optional().nullable(),
+        })
+        .parse(req.body);
+
+      const dept = await prisma.department.findFirst({ where: { id: String(req.params.id), organizationId: orgId } });
+      if (!dept) throw new NotFoundError('Department not found');
+
+      const updated = await prisma.department.update({
+        where: { id: dept.id },
+        data: {
+          ...(input.name ? { name: input.name.trim() } : {}),
+          ...(input.code ? { code: input.code.trim().toUpperCase() } : {}),
+          ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+        },
+      });
+      res.json({ department: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // Designations
 orgRouter.get('/designations', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -205,6 +237,28 @@ orgRouter.post(
         },
       });
       res.status(201).json({ designation });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+orgRouter.delete(
+  '/designations/:id',
+  requirePermission(PERMISSIONS.DESIGNATION_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const desig = await prisma.designation.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { _count: { select: { employees: { where: { status: { not: 'OFFBOARDED' } } } } } },
+      });
+      if (!desig) throw new NotFoundError('Designation not found');
+      if (desig._count.employees > 0) {
+        throw new ConflictError('Cannot archive a designation assigned to active employees.');
+      }
+      await prisma.designation.update({ where: { id: desig.id }, data: { isArchived: true } });
+      res.json({ message: 'Designation archived.' });
     } catch (err) {
       next(err);
     }
@@ -321,6 +375,23 @@ orgRouter.post(
         },
       });
       res.status(201).json({ holiday });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+orgRouter.delete(
+  '/holidays/:id',
+  requirePermission(PERMISSIONS.HOLIDAY_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const holiday = await prisma.holiday.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.orgId! },
+      });
+      if (!holiday) throw new NotFoundError('Holiday not found');
+      await prisma.holiday.delete({ where: { id: holiday.id } });
+      res.json({ message: 'Holiday removed.' });
     } catch (err) {
       next(err);
     }

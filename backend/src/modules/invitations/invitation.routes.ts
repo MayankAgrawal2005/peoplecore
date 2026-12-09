@@ -16,7 +16,7 @@ const createInvitationSchema = z.object({
   fullName: z.string().min(2).max(120),
   email: z.string().email(),
   employeeCode: z.string().min(2).max(32),
-  role: z.enum(['HR_OFFICER', 'MANAGER', 'PAYROLL_SPECIALIST', 'EMPLOYEE']),
+  role: z.enum(['COMPANY_ADMIN', 'HR_OFFICER', 'MANAGER', 'PAYROLL_SPECIALIST', 'EMPLOYEE']),
   departmentId: z.string().optional(),
   designationId: z.string().optional(),
   reportingManagerId: z.string().optional(),
