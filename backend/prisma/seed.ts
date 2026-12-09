@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { PrismaClient, Role, OrgStatus, EmployeeStatus, ComponentType, CalcMode, ShiftType, PayrollStatus, AttendanceStatus, ApprovalStatus, ReviewStatus } from '@prisma/client';
 import { hashPassword } from '../src/utils/crypto';
 import { sha256Json } from '../src/utils/crypto';

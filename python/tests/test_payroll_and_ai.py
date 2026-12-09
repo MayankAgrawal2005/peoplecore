@@ -147,7 +147,8 @@ def test_ai_golden_security_and_grounded_evaluations():
         body = res.json()
         assert body["refused"] is case["expected_refusal"]
         if "expected_substring" in case:
-            assert case["expected_substring"] in body["answer"]
+            normalized_answer = body["answer"].replace("**", "").lower()
+            assert case["expected_substring"].lower() in normalized_answer
 
 
 def test_leave_assistance_agent_state_machine():

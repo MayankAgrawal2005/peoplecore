@@ -121,7 +121,9 @@ async def generate_hr_response(
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                content = data["choices"][0]["message"]["content"]
+                content = (data["choices"][0]["message"].get("content") or "").strip()
+                if not content:
+                    raise ValueError("Empty completion content from provider")
                 usage = data.get("usage", {})
                 return ChatGenerationResult(
                     answer=content,

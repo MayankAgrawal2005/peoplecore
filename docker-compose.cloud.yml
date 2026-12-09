@@ -19,6 +19,9 @@ services:
       - ./backend/.env
     environment:
       PYTHON_SERVICE_URL: http://python:8000
+      DATABASE_SSL_CA_PATH: /app/certs/prod-ca-2021 (2).crt
+    volumes:
+      - ./backend/certs:/app/certs:ro
     ports:
       - "4000:4000"
     depends_on:
