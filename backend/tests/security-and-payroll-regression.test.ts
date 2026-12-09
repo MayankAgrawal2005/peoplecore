@@ -20,6 +20,9 @@ describe.skipIf(!isIsolatedTestDb)('Security, Personal Workspace Isolation & Pay
   afterAll(async () => {
     if (createdOrgIds.length > 0) {
       await prisma.auditLog.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.onboardingTask.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.performanceGoal.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.performanceCycle.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
       await prisma.attendanceCorrection.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
       await prisma.attendanceRecord.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
       await prisma.attendanceEvent.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
@@ -195,5 +198,132 @@ describe.skipIf(!isIsolatedTestDb)('Security, Personal Workspace Isolation & Pay
       .set('Cookie', [`pc_access_token=${nehaToken}`, csrfCookie])
       .set('x-csrf-token', csrfToken);
     expect(selfApproveRes.status).toBe(403);
+  });
+
+  it('auto-activates onboarding on last mandatory task approval, excludes manager from own team, and blocks self-goals (PC-025, PC-028)', async () => {
+    const suffix = Date.now();
+    const org = await prisma.organization.create({
+      data: {
+        name: 'Lifecycle Org',
+        slug: `life-${suffix}`,
+        employeeCodePrefix: `LF${String(suffix).slice(-3)}`,
+        status: 'ACTIVE',
+      },
+    });
+    createdOrgIds.push(org.id);
+
+    const [mgrUser, empUser] = await Promise.all([
+      prisma.user.create({
+        data: { email: `mgr-${suffix}@life.example`, passwordHash: 'x', fullName: 'Manager One', isEmailVerified: true, isActive: true },
+      }),
+      prisma.user.create({
+        data: { email: `emp-${suffix}@life.example`, passwordHash: 'x', fullName: 'Onboard Emp', isEmailVerified: true, isActive: true },
+      }),
+    ]);
+    createdUserIds.push(mgrUser.id, empUser.id);
+
+    const [mgrMem, empMem] = await Promise.all([
+      prisma.membership.create({ data: { userId: mgrUser.id, organizationId: org.id, role: 'MANAGER', isActive: true } }),
+      prisma.membership.create({ data: { userId: empUser.id, organizationId: org.id, role: 'EMPLOYEE', isActive: true } }),
+    ]);
+
+    const mgrEmp = await prisma.employee.create({
+      data: {
+        organizationId: org.id,
+        membershipId: mgrMem.id,
+        employeeCode: `${org.employeeCodePrefix}-EMP-0001`,
+        employeeSeq: 1,
+        fullName: 'Manager One',
+        email: mgrUser.email,
+        joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'ACTIVE',
+      },
+    });
+    const onbEmp = await prisma.employee.create({
+      data: {
+        organizationId: org.id,
+        membershipId: empMem.id,
+        employeeCode: `${org.employeeCodePrefix}-EMP-0002`,
+        employeeSeq: 2,
+        fullName: 'Onboard Emp',
+        email: empUser.email,
+        reportingManagerId: mgrEmp.id,
+        joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'ONBOARDING',
+      },
+    });
+
+    await prisma.onboardingTask.create({
+      data: {
+        organizationId: org.id,
+        employeeId: onbEmp.id,
+        title: 'Complete Profile',
+        isMandatory: true,
+        status: 'APPROVED',
+      },
+    });
+
+    const mgrToken = signAccessToken({
+      sub: mgrUser.id,
+      email: mgrUser.email,
+      orgId: org.id,
+      membershipId: mgrMem.id,
+      employeeId: mgrEmp.id,
+      role: 'MANAGER',
+    });
+
+    // Manager GET /employees must NOT include mgrEmp himself
+    const teamRes = await request(app)
+      .get('/api/v1/employees')
+      .set('Cookie', [`pc_access_token=${mgrToken}`]);
+    expect(teamRes.status).toBe(200);
+    const ids = (teamRes.body.employees as Array<{ id: string }>).map((e) => e.id);
+    expect(ids).toContain(onbEmp.id);
+    expect(ids).not.toContain(mgrEmp.id);
+
+    // Manager cannot assign goal to himself
+    const cycle = await prisma.performanceCycle.create({
+      data: {
+        organizationId: org.id,
+        name: 'Q4 2026',
+        startDate: new Date('2026-12-01T00:00:00.000Z'),
+        endDate: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    });
+    const csrfRes = await request(app).get('/api/v1/auth/csrf');
+    const csrfToken = csrfRes.body.csrfToken as string;
+    const csrfCookie = (csrfRes.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+
+    const selfGoalRes = await request(app)
+      .post('/api/v1/performance/goals')
+      .set('Cookie', [`pc_access_token=${mgrToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken)
+      .send({
+        cycleId: cycle.id,
+        employeeId: mgrEmp.id,
+        title: 'Self Goal',
+        description: 'Should be forbidden',
+        targetDate: '2026-12-31',
+      });
+    expect(selfGoalRes.status).toBe(403);
+
+    // Reconcile onboarding activates onbEmp
+    const adminToken = signAccessToken({
+      sub: mgrUser.id,
+      email: mgrUser.email,
+      orgId: org.id,
+      membershipId: mgrMem.id,
+      employeeId: mgrEmp.id,
+      role: 'COMPANY_ADMIN',
+    });
+    const recRes = await request(app)
+      .post('/api/v1/onboarding/reconcile')
+      .set('Cookie', [`pc_access_token=${adminToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(recRes.status).toBe(200);
+    expect(recRes.body.reconciledCount).toBe(1);
+
+    const refreshedEmp = await prisma.employee.findUnique({ where: { id: onbEmp.id } });
+    expect(refreshedEmp?.status).toBe('ACTIVE');
   });
 });

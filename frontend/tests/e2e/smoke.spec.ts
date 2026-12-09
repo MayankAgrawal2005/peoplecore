@@ -90,7 +90,7 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
   const checks: Array<{ email: string; urlPart: string; expectedText: string }> = [
     { email: 'admin@demo.peoplecore.example', urlPart: '/dashboard/company-admin', expectedText: 'Company Setup Checklist' },
     { email: 'hr@demo.peoplecore.example', urlPart: '/dashboard/hr', expectedText: 'Total Headcount' },
-    { email: 'manager@demo.peoplecore.example', urlPart: '/dashboard/manager', expectedText: 'Team Leave Approvals' },
+    { email: 'manager@demo.peoplecore.example', urlPart: '/dashboard/manager', expectedText: 'Manager Overview' },
     { email: 'payroll@demo.peoplecore.example', urlPart: '/dashboard/payroll', expectedText: 'Payroll Runs' },
     { email: 'employee@demo.peoplecore.example', urlPart: '/dashboard/employee', expectedText: 'Daily Attendance Punch' },
   ];

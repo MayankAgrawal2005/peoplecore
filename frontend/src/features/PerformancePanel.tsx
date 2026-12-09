@@ -201,10 +201,18 @@ export function PerformancePanel({ mode }: { mode: 'HR' | 'MANAGER' | 'EMPLOYEE'
   });
 
   const initiateReviews = useMutation({
-    mutationFn: (cycleId: string) => apiRequest<{ initiatedCount: number }>(`/performance/cycles/${cycleId}/initiate-reviews`, { method: 'POST' }),
+    mutationFn: (cycleId: string) =>
+      apiRequest<{ initiatedCount: number; existingCount?: number }>(`/performance/cycles/${cycleId}/initiate-reviews`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
     onSuccess: (res) => {
-      notifySuccess(`Initiated reviews for ${res.initiatedCount} employee(s)`);
-      void qc.invalidateQueries({ queryKey: ['perf-cycles', 'perf-reviews'] });
+      notifySuccess(
+        res.initiatedCount > 0
+          ? `Initiated ${res.initiatedCount} new review(s)`
+          : 'All eligible active employees already have reviews initiated.'
+      );
+      void qc.invalidateQueries({ queryKey: ['perf-cycles'] });
       void qc.invalidateQueries({ queryKey: ['perf-reviews'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to initiate reviews'),
@@ -238,13 +246,25 @@ export function PerformancePanel({ mode }: { mode: 'HR' | 'MANAGER' | 'EMPLOYEE'
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to delete goal'),
   });
 
+  const [goalDrafts, setGoalDrafts] = useState<Record<string, number>>({});
+
   const updateProgress = useMutation({
-    mutationFn: ({ id, progressPct }: { id: string; progressPct: number }) =>
-      apiRequest(`/performance/goals/${id}/progress`, { method: 'PATCH', body: JSON.stringify({ progressPct }) }),
-    onSuccess: () => {
+    mutationFn: ({ id, progressPct, currentProgress }: { id: string; progressPct?: number; currentProgress?: number }) =>
+      apiRequest<{ goal: GoalItem }>(`/performance/goals/${id}/progress`, {
+        method: 'PATCH',
+        body: JSON.stringify({ progressPct, currentProgress }),
+      }),
+    onSuccess: (res) => {
+      qc.setQueryData<{ goals: GoalItem[] }>(['perf-goals'], (old) => {
+        if (!old) return old;
+        return {
+          goals: old.goals.map((g) => (g.id === res.goal.id ? { ...g, ...res.goal } : g)),
+        };
+      });
       notifySuccess('Goal progress updated');
       void qc.invalidateQueries({ queryKey: ['perf-goals'] });
     },
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to update goal progress'),
   });
 
   const submitReviewAction = useMutation({
@@ -438,34 +458,76 @@ export function PerformancePanel({ mode }: { mode: 'HR' | 'MANAGER' | 'EMPLOYEE'
             <EmptyState title="No goals assigned" description="Goals assigned in active cycles will appear here." />
           ) : (
             <div className="space-y-3">
-              {goals.map((g) => (
-                <div key={g.id} className="rounded-xl border p-4 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold text-sm">{g.title}</p>
-                      <p className="text-xs text-[var(--text-secondary)]">{g.employee.fullName} • {g.cycle.name} • Target: {g.targetValue} ({g.weightagePct}%)</p>
+              {goals.map((g) => {
+                const isCount = g.measurementType === 'COUNT';
+                const draftVal = goalDrafts[g.id] ?? (isCount ? Number(g.currentProgress || 0) : g.progressPct);
+                const previewPct = isCount
+                  ? Math.min(100, Math.round((draftVal / Math.max(1, Number(g.targetValue))) * 100))
+                  : draftVal;
+                return (
+                  <div key={g.id} className="rounded-xl border p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-sm">{g.title}</p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {g.employee.fullName} • {g.cycle.name} • Target: {g.targetValue} ({g.weightagePct}% weight)
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge status={g.status} />
+                        {mode === 'MANAGER' && g.status !== 'COMPLETED' && (
+                          <button type="button" onClick={() => setDeletingGoal(g)} className="text-rose-600 hover:underline text-xs">Delete</button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <StatusBadge status={g.status} />
-                      {mode === 'MANAGER' && g.status !== 'COMPLETED' && (
-                        <button type="button" onClick={() => setDeletingGoal(g)} className="text-rose-600 hover:underline text-xs">Delete</button>
+                    <p className="text-xs text-[var(--text-secondary)]">{g.description}</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {isCount ? (
+                        <div className="flex items-center gap-2 text-xs">
+                          <label className="text-[var(--text-secondary)]">Completed:</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={Number(g.targetValue)}
+                            value={draftVal}
+                            onChange={(e) => setGoalDrafts((d) => ({ ...d, [g.id]: Number(e.target.value) }))}
+                            className="w-20 rounded-lg border bg-[var(--bg-canvas)] px-2 py-1 text-xs"
+                          />
+                          <span className="text-[var(--text-secondary)]">/ {g.targetValue} ({previewPct}%)</span>
+                          <button
+                            type="button"
+                            disabled={updateProgress.isPending}
+                            onClick={() => updateProgress.mutate({ id: g.id, currentProgress: draftVal })}
+                            className="rounded-lg btn-primary px-2.5 py-1 text-xs font-semibold"
+                          >
+                            Update
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={draftVal}
+                            onChange={(e) => setGoalDrafts((d) => ({ ...d, [g.id]: Number(e.target.value) }))}
+                            className="flex-1"
+                          />
+                          <span className="text-xs font-semibold w-10 text-right">{previewPct}%</span>
+                          <button
+                            type="button"
+                            disabled={updateProgress.isPending}
+                            onClick={() => updateProgress.mutate({ id: g.id, progressPct: draftVal })}
+                            className="rounded-lg btn-primary px-2.5 py-1 text-xs font-semibold"
+                          >
+                            Update
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
-                  <p className="text-xs text-[var(--text-secondary)]">{g.description}</p>
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={g.progressPct}
-                      onChange={(e) => updateProgress.mutate({ id: g.id, progressPct: Number(e.target.value) })}
-                      className="flex-1"
-                    />
-                    <span className="text-xs font-semibold w-10 text-right">{g.progressPct}%</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

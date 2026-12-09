@@ -188,6 +188,7 @@ export function OnboardingPanel({ isHr = false }: { isHr?: boolean }) {
       setRejectingTask(null);
       setRejectReason('');
       void qc.invalidateQueries({ queryKey: ['onboarding-tasks'] });
+      void qc.invalidateQueries({ queryKey: ['employees'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to update status'),
   });
@@ -232,6 +233,23 @@ export function OnboardingPanel({ isHr = false }: { isHr?: boolean }) {
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to assign template'),
   });
 
+  const reconcileMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ reconciledCount: number; activatedEmployees: Array<{ fullName: string }> }>('/onboarding/reconcile', {
+        method: 'POST',
+      }),
+    onSuccess: (res) => {
+      notifySuccess(
+        res.reconciledCount > 0
+          ? `Activated ${res.reconciledCount} employee(s) with completed onboarding.`
+          : 'All onboarding statuses are already up to date.'
+      );
+      void qc.invalidateQueries({ queryKey: ['onboarding-tasks'] });
+      void qc.invalidateQueries({ queryKey: ['employees'] });
+    },
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to reconcile onboarding'),
+  });
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -240,6 +258,19 @@ export function OnboardingPanel({ isHr = false }: { isHr?: boolean }) {
           isHr
             ? 'Manage onboarding templates, assign checklist tasks, and verify employee submissions.'
             : 'Complete your assigned onboarding tasks and track verification progress.'
+        }
+        action={
+          isHr && (
+            <button
+              type="button"
+              disabled={reconcileMutation.isPending}
+              onClick={() => reconcileMutation.mutate()}
+              className="inline-flex items-center gap-2 rounded-xl border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--bg-muted)] disabled:opacity-60"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              {reconcileMutation.isPending ? 'Reconciling...' : 'Reconcile Completed Onboarding'}
+            </button>
+          )
         }
       />
 

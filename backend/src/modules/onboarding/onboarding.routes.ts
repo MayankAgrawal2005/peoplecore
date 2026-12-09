@@ -427,19 +427,36 @@ onboardingRouter.patch('/tasks/:id', async (req: Request, res: Response, next: N
         ? OnboardingTaskStatus.COMPLETED
         : input.status;
 
-    const updated = await prisma.onboardingTask.update({
-      where: { id: task.id },
-      data: {
-        status: effectiveStatus,
-        notes: input.notes ?? task.notes,
-        rejectionReason: effectiveStatus === OnboardingTaskStatus.REJECTED ? input.rejectionReason : null,
-        submittedAt: effectiveStatus === OnboardingTaskStatus.SUBMITTED ? new Date() : task.submittedAt,
-        completedAt:
-          effectiveStatus === OnboardingTaskStatus.COMPLETED || effectiveStatus === OnboardingTaskStatus.APPROVED
-            ? new Date()
-            : null,
-        verifiedBy: isHrOrAdmin ? req.auth!.userId : task.verifiedBy,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const savedTask = await tx.onboardingTask.update({
+        where: { id: task.id },
+        data: {
+          status: effectiveStatus,
+          notes: input.notes ?? task.notes,
+          rejectionReason: effectiveStatus === OnboardingTaskStatus.REJECTED ? input.rejectionReason : null,
+          submittedAt: effectiveStatus === OnboardingTaskStatus.SUBMITTED ? new Date() : task.submittedAt,
+          completedAt:
+            effectiveStatus === OnboardingTaskStatus.COMPLETED || effectiveStatus === OnboardingTaskStatus.APPROVED
+              ? new Date()
+              : null,
+          verifiedBy: isHrOrAdmin ? req.auth!.userId : task.verifiedBy,
+        },
+      });
+
+      if (effectiveStatus === OnboardingTaskStatus.APPROVED || effectiveStatus === OnboardingTaskStatus.COMPLETED) {
+        const emp = await tx.employee.findFirst({
+          where: { id: task.employeeId, organizationId: orgId },
+          include: { onboardingTasks: true },
+        });
+        if (emp && emp.status === 'ONBOARDING') {
+          const mandatory = emp.onboardingTasks.filter((t) => t.isMandatory);
+          const allDone = mandatory.length > 0 && mandatory.every((t) => t.status === 'APPROVED' || t.status === 'COMPLETED');
+          if (allDone) {
+            await tx.employee.update({ where: { id: emp.id }, data: { status: 'ACTIVE' } });
+          }
+        }
+      }
+      return savedTask;
     });
 
     res.json({ task: updated });
@@ -447,6 +464,45 @@ onboardingRouter.patch('/tasks/:id', async (req: Request, res: Response, next: N
     next(err);
   }
 });
+
+onboardingRouter.post(
+  '/reconcile',
+  requirePermission(PERMISSIONS.ONBOARDING_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const onboardingEmps = await prisma.employee.findMany({
+        where: { organizationId: orgId, status: 'ONBOARDING' },
+        include: { onboardingTasks: true },
+      });
+
+      const activatedEmployees: Array<{ id: string; employeeCode: string; fullName: string }> = [];
+      for (const emp of onboardingEmps) {
+        const mandatory = emp.onboardingTasks.filter((t) => t.isMandatory);
+        const allDone =
+          mandatory.length > 0 &&
+          mandatory.every((t) => t.status === OnboardingTaskStatus.APPROVED || t.status === OnboardingTaskStatus.COMPLETED);
+        if (allDone) {
+          await prisma.employee.update({ where: { id: emp.id }, data: { status: 'ACTIVE' } });
+          await recordAudit({
+            organizationId: orgId,
+            actorUserId: req.auth!.userId,
+            actorRole: req.auth!.role,
+            action: 'ONBOARDING_RECONCILED_ACTIVE',
+            resourceType: 'Employee',
+            resourceId: emp.id,
+            afterState: { employeeCode: emp.employeeCode, status: 'ACTIVE' },
+          });
+          activatedEmployees.push({ id: emp.id, employeeCode: emp.employeeCode, fullName: emp.fullName });
+        }
+      }
+
+      res.json({ reconciledCount: activatedEmployees.length, activatedEmployees });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 onboardingRouter.post(
   '/employees/:employeeId/complete',

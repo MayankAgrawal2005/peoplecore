@@ -158,35 +158,43 @@ performanceRouter.post(
       });
       if (!cycle) throw new NotFoundError('Performance cycle not found');
 
+      const body = z
+        .object({
+          employeeIds: z.array(z.string()).optional(),
+          assignedGoalsOnly: z.boolean().optional(),
+        })
+        .parse(req.body ?? {});
+
       const employees = await prisma.employee.findMany({
         where: {
           organizationId: orgId,
           status: 'ACTIVE',
+          ...(body.employeeIds?.length ? { id: { in: body.employeeIds } } : {}),
           ...(cycle.applicableDepartmentIds.length > 0
             ? { departmentId: { in: cycle.applicableDepartmentIds } }
             : {}),
+          ...(body.assignedGoalsOnly ? { performanceGoals: { some: { cycleId: cycle.id } } } : {}),
         },
         select: { id: true },
       });
 
+      const existingReviews = await prisma.performanceReview.findMany({
+        where: { organizationId: orgId, cycleId: cycle.id },
+        select: { employeeId: true },
+      });
+      const existingSet = new Set(existingReviews.map((r) => r.employeeId));
+
       let initiatedCount = 0;
       for (const emp of employees) {
-        await prisma.performanceReview.upsert({
-          where: {
-            organizationId_cycleId_employeeId: {
-              organizationId: orgId,
-              cycleId: cycle.id,
-              employeeId: emp.id,
-            },
-          },
-          create: {
+        if (existingSet.has(emp.id)) continue;
+        await prisma.performanceReview.create({
+          data: {
             organizationId: orgId,
             cycleId: cycle.id,
             employeeId: emp.id,
             status: ReviewStatus.SELF_ASSESSMENT,
             reviewPeriod: cycle.name,
           },
-          update: {},
         });
         initiatedCount++;
       }
@@ -195,7 +203,7 @@ performanceRouter.post(
         where: { id: cycle.id },
         data: { status: 'IN_REVIEW', isActive: true },
       });
-      res.json({ initiatedCount });
+      res.json({ initiatedCount, existingCount: existingSet.size });
     } catch (err) {
       next(err);
     }
@@ -208,9 +216,9 @@ performanceRouter.get('/goals', async (req: Request, res: Response, next: NextFu
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
     const where: Record<string, unknown> = { organizationId: orgId };
     if (req.auth!.role === Role.MANAGER) {
-      where.employee = { OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }] };
+      where.employee = { reportingManagerId: req.auth!.employeeId ?? '__none__' };
     } else if (!isHrOrAdmin) {
-      where.employeeId = req.auth!.employeeId;
+      where.employeeId = req.auth!.employeeId ?? '__none__';
     }
 
     const goals = await prisma.performanceGoal.findMany({
@@ -250,6 +258,9 @@ performanceRouter.post(
         })
         .parse(req.body);
 
+      if (req.auth!.role === Role.MANAGER && input.employeeId === req.auth!.employeeId) {
+        throw new ForbiddenError('Managers cannot assign performance goals to themselves.');
+      }
       await assertCanManageEmployee(req.auth!, input.employeeId);
       const goal = await prisma.performanceGoal.create({
         data: {
@@ -394,9 +405,9 @@ performanceRouter.get('/reviews', async (req: Request, res: Response, next: Next
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
     const where: Record<string, unknown> = { organizationId: orgId };
     if (req.auth!.role === Role.MANAGER) {
-      where.employee = { OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }] };
+      where.employee = { reportingManagerId: req.auth!.employeeId ?? '__none__' };
     } else if (!isHrOrAdmin) {
-      where.employeeId = req.auth!.employeeId;
+      where.employeeId = req.auth!.employeeId ?? '__none__';
     }
 
     const reviews = await prisma.performanceReview.findMany({

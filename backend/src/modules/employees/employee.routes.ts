@@ -61,13 +61,9 @@ employeeRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
     }
 
     if (req.auth!.role === Role.MANAGER) {
-      where.AND = [
-        {
-          OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }],
-        },
-      ];
+      where.reportingManagerId = req.auth!.employeeId ?? '__none__';
     } else if (req.auth!.role === Role.EMPLOYEE) {
-      where.id = req.auth!.employeeId;
+      where.id = req.auth!.employeeId ?? '__none__';
     }
 
     const [total, employees] = await Promise.all([
@@ -81,6 +77,7 @@ employeeRouter.get('/', async (req: Request, res: Response, next: NextFunction) 
           department: { select: { id: true, name: true, code: true } },
           designation: { select: { id: true, title: true, level: true } },
           reportingManager: { select: { id: true, fullName: true, employeeCode: true } },
+          membership: { select: { role: true, isActive: true } },
         },
       }),
     ]);

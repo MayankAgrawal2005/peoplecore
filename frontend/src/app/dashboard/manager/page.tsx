@@ -9,6 +9,7 @@ import { LeavePanel } from '@/features/LeavePanel';
 import { PerformancePanel } from '@/features/PerformancePanel';
 import { MyWorkspacePanel } from '@/features/MyWorkspacePanel';
 import { CalendarShiftsPanel } from '@/features/CalendarShiftsPanel';
+import { ManagerOverviewPanel } from '@/features/ManagerOverviewPanel';
 
 const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -31,7 +32,7 @@ export default function ManagerDashboard() {
       activeTab={tab}
       onSelectTab={setTab}
     >
-      {tab === 'overview' && <LeavePanel canApprove />}
+      {tab === 'overview' && <ManagerOverviewPanel onNavigate={setTab} />}
       {tab === 'team' && <DirectoryPanel readOnly />}
       {tab === 'team-attendance' && <AttendancePanel showAll canApproveCorrections />}
       {tab === 'leave-approvals' && <LeavePanel canApprove />}

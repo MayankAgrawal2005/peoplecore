@@ -183,10 +183,13 @@ export function CalendarShiftsPanel({ isManager = false }: { isManager?: boolean
             ))}
             {gridDays.map((cell, idx) => {
               if (!cell) return <div key={`empty-${idx}`} className="min-h-[76px] rounded-xl bg-[var(--bg-canvas)]/40" />;
-              const dayEvents = events.filter(
-                (ev) => cell.dateStr >= ev.startDate.slice(0, 10) && cell.dateStr <= ev.endDate.slice(0, 10)
-              );
               const isOff = weeklyOffSet.has(cell.dow);
+              const dayEvents = events.filter((ev) => {
+                const inRange = cell.dateStr >= ev.startDate.slice(0, 10) && cell.dateStr <= ev.endDate.slice(0, 10);
+                if (!inRange) return false;
+                if (ev.type === 'LEAVE' && isOff) return false;
+                return true;
+              });
               return (
                 <div
                   key={cell.dateStr}

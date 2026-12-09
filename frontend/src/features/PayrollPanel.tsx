@@ -450,7 +450,27 @@ export function PayrollPanel({
                     <td className="px-4 py-3"><StatusBadge status={p.status} /></td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-2">
-                        {(!p.runs || p.runs.length === 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPeriodForm({
+                              name: p.name || `${MONTHS[p.month - 1]} ${p.year}`,
+                              year: p.year,
+                              month: p.month,
+                              startDate: p.startDate.slice(0, 10),
+                              endDate: p.endDate.slice(0, 10),
+                              cutoffDate: p.cutoffDate ? p.cutoffDate.slice(0, 10) : '',
+                              payDate: p.payDate ? p.payDate.slice(0, 10) : '',
+                              prorationMethod: p.prorationMethod || 'CALENDAR_DAYS',
+                              notes: '',
+                            });
+                            notifySuccess('Loaded period into form for editing');
+                          }}
+                          className="rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)]"
+                        >
+                          Edit
+                        </button>
+                        {(!p.runs || p.runs.length === 0) ? (
                           <>
                             <button type="button" onClick={() => createRun.mutate({ y: p.year, m: p.month })} className="rounded-lg btn-primary px-2.5 py-1 text-xs">
                               Create Run
@@ -459,6 +479,10 @@ export function PayrollPanel({
                               <Trash2 className="h-3 w-3" /> Delete
                             </button>
                           </>
+                        ) : (
+                          <span className="text-xs text-[var(--text-secondary)] self-center">
+                            {p.runs.length} run(s)
+                          </span>
                         )}
                       </div>
                     </td>

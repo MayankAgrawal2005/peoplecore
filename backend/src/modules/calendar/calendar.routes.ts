@@ -16,8 +16,10 @@ calendarRouter.get('/events', async (req: Request, res: Response, next: NextFunc
         where: {
           organizationId: orgId,
           status: ApprovalStatus.APPROVED,
-          ...(req.auth!.employeeId && req.auth!.role === 'EMPLOYEE'
-            ? { employeeId: req.auth!.employeeId }
+          ...(req.auth!.role === 'MANAGER'
+            ? { employee: { reportingManagerId: req.auth!.employeeId ?? '__none__' } }
+            : req.auth!.role !== 'HR_OFFICER' && req.auth!.role !== 'COMPANY_ADMIN'
+            ? { employeeId: req.auth!.employeeId ?? '__none__' }
             : {}),
         },
         include: {
@@ -39,8 +41,10 @@ calendarRouter.get('/events', async (req: Request, res: Response, next: NextFunc
       })),
       ...leaves.map((l) => ({
         id: `leave-${l.id}`,
-        title: `${l.employee.fullName} — ${l.leaveType.name}`,
+        title: `${l.employee.fullName} — ${l.leaveType.name} (${Number(l.daysCount)}d${l.isHalfDay ? ' Half Day' : ''})`,
         type: 'LEAVE',
+        daysCount: Number(l.daysCount),
+        isHalfDay: l.isHalfDay,
         startDate: l.startDate.toISOString().slice(0, 10),
         endDate: l.endDate.toISOString().slice(0, 10),
       })),

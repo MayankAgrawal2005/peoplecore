@@ -1133,8 +1133,10 @@ payrollRouter.post(
   requirePermission(PERMISSIONS.PAYROLL_PREPARE),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const orgId = req.auth!.orgId!;
       const run = await prisma.payrollRun.findFirst({
-        where: { id: String(req.params.id), organizationId: req.auth!.orgId! },
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { payrollPeriod: true, entries: { select: { employeeId: true } } },
       });
       if (!run) throw new NotFoundError('Payroll run not found');
       if (run.status !== PayrollStatus.CALCULATED) {
@@ -1145,6 +1147,37 @@ payrollRouter.post(
       }
       if (run.exceptionCount > 0) {
         throw new BadRequestError('Resolve all payroll exceptions before submitting for approval.');
+      }
+
+      const includedIds = run.entries.map((e) => e.employeeId);
+      const pendingCorrections = await prisma.attendanceCorrection.count({
+        where: {
+          organizationId: orgId,
+          employeeId: { in: includedIds },
+          status: 'PENDING',
+          attendanceRecord: {
+            shiftDate: { gte: run.payrollPeriod.startDate, lte: run.payrollPeriod.endDate },
+          },
+        },
+      });
+      if (pendingCorrections > 0) {
+        throw new BadRequestError(
+          `Cannot submit payroll: ${pendingCorrections} pending attendance correction(s) exist for included employees in this period.`
+        );
+      }
+
+      const activeMissingSalary = await prisma.employee.findMany({
+        where: {
+          organizationId: orgId,
+          status: 'ACTIVE',
+          salaryStructures: { none: { effectiveTo: null } },
+        },
+        select: { fullName: true },
+      });
+      if (activeMissingSalary.length > 0) {
+        throw new BadRequestError(
+          `Cannot submit payroll: ${activeMissingSalary.length} active employee(s) are missing salary assignments (${activeMissingSalary.map((e) => e.fullName).join(', ')}).`
+        );
       }
 
       const updated = await prisma.payrollRun.update({
