@@ -355,8 +355,10 @@ attendanceRouter.post('/check-out', async (req: Request, res: Response, next: Ne
       const halfDay = shift?.halfDayMinutes ?? 240;
       const overtimeMinutes = Math.max(0, rawMinutes - fullDay);
 
-      let status = openRecord.status;
+      let status: AttendanceStatus = openRecord.status;
       if (rawMinutes < halfDay) {
+        status = AttendanceStatus.ABSENT;
+      } else if (rawMinutes < fullDay) {
         status = AttendanceStatus.HALF_DAY;
       } else if (openRecord.lateMinutes > 0) {
         status = AttendanceStatus.LATE;
@@ -391,9 +393,41 @@ attendanceRouter.post('/check-out', async (req: Request, res: Response, next: Ne
   }
 });
 
+attendanceRouter.get('/my-shift', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orgId = req.auth!.orgId!;
+    const employeeId = req.auth!.employeeId;
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { timezone: true } });
+    if (!employeeId) return res.json({ shift: null, timezone: org?.timezone ?? 'Asia/Kolkata' });
+
+    const now = new Date();
+    const assignment = await prisma.shiftAssignment.findFirst({
+      where: {
+        organizationId: orgId,
+        employeeId,
+        effectiveFrom: { lte: now },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }],
+      },
+      include: { shift: true },
+      orderBy: { effectiveFrom: 'desc' },
+    });
+    const fallbackShift =
+      assignment?.shift ??
+      (await prisma.shift.findFirst({
+        where: { organizationId: orgId, isActive: true },
+        orderBy: { createdAt: 'asc' },
+      }));
+
+    res.json({ shift: fallbackShift, timezone: org?.timezone ?? 'Asia/Kolkata' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 attendanceRouter.get('/records', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
+    const scopeSelf = req.query.scope === 'self';
     const employeeIdQuery = typeof req.query.employeeId === 'string' ? req.query.employeeId : undefined;
     const isAdminOrHr =
       req.auth!.role === Role.COMPANY_ADMIN ||
@@ -401,12 +435,14 @@ attendanceRouter.get('/records', async (req: Request, res: Response, next: NextF
       req.auth!.role === Role.PAYROLL_SPECIALIST;
 
     const where: Record<string, unknown> = { organizationId: orgId };
-    if (isAdminOrHr) {
+    if (scopeSelf) {
+      where.employeeId = req.auth!.employeeId ?? '__none__';
+    } else if (isAdminOrHr) {
       if (employeeIdQuery) where.employeeId = employeeIdQuery;
     } else if (req.auth!.role === Role.MANAGER) {
-      where.employee = { OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }] };
+      where.employee = { reportingManagerId: req.auth!.employeeId ?? '__none__' };
     } else {
-      where.employeeId = req.auth!.employeeId;
+      where.employeeId = req.auth!.employeeId ?? '__none__';
     }
 
     const records = await prisma.attendanceRecord.findMany({
@@ -428,12 +464,15 @@ attendanceRouter.get('/records', async (req: Request, res: Response, next: NextF
 attendanceRouter.get('/corrections', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
+    const scopeSelf = req.query.scope === 'self';
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
     const where: Record<string, unknown> = { organizationId: orgId };
-    if (req.auth!.role === Role.MANAGER) {
-      where.employee = { OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }] };
+    if (scopeSelf) {
+      where.employeeId = req.auth!.employeeId ?? '__none__';
+    } else if (req.auth!.role === Role.MANAGER) {
+      where.employee = { reportingManagerId: req.auth!.employeeId ?? '__none__' };
     } else if (!isHrOrAdmin) {
-      where.employeeId = req.auth!.employeeId;
+      where.employeeId = req.auth!.employeeId ?? '__none__';
     }
 
     const corrections = await prisma.attendanceCorrection.findMany({
@@ -536,13 +575,27 @@ attendanceRouter.post(
           const workedMinutes =
             newIn && newOut ? Math.max(0, Math.floor((newOut.getTime() - newIn.getTime()) / 60000)) : 0;
 
+          const shift = correction.attendanceRecord.shiftId
+            ? await tx.shift.findUnique({ where: { id: correction.attendanceRecord.shiftId } })
+            : null;
+          const fullDay = shift?.fullDayMinutes ?? 480;
+          const halfDay = shift?.halfDayMinutes ?? 240;
+          const overtimeMinutes = Math.max(0, workedMinutes - fullDay);
+          const status =
+            workedMinutes < halfDay
+              ? AttendanceStatus.ABSENT
+              : workedMinutes < fullDay
+              ? AttendanceStatus.HALF_DAY
+              : AttendanceStatus.PRESENT;
+
           const updatedRecord = await tx.attendanceRecord.update({
             where: { id: correction.attendanceRecordId },
             data: {
               checkInUtc: newIn,
               checkOutUtc: newOut,
               workedMinutes,
-              status: AttendanceStatus.PRESENT,
+              overtimeMinutes,
+              status,
             },
           });
           afterSnapshot = {
@@ -584,3 +637,23 @@ attendanceRouter.post(
     }
   }
 );
+
+attendanceRouter.delete('/corrections/:id', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const correction = await prisma.attendanceCorrection.findFirst({
+      where: {
+        id: String(req.params.id),
+        organizationId: req.auth!.orgId!,
+        employeeId: req.auth!.employeeId ?? '__none__',
+      },
+    });
+    if (!correction) throw new NotFoundError('Correction request not found');
+    if (correction.status !== ApprovalStatus.PENDING) {
+      throw new BadRequestError('Only pending correction requests can be cancelled.');
+    }
+    await prisma.attendanceCorrection.delete({ where: { id: correction.id } });
+    res.json({ message: 'Correction request cancelled.' });
+  } catch (err) {
+    next(err);
+  }
+});

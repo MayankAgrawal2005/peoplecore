@@ -555,6 +555,164 @@ payrollRouter.delete(
   }
 );
 
+// Payroll Overview & Exceptions
+payrollRouter.get(
+  '/overview',
+  requirePermission(PERMISSIONS.ANALYTICS_PAYROLL_READ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const [employees, periods, runs, payslipsCount, pendingCorrections] = await Promise.all([
+        prisma.employee.findMany({
+          where: { organizationId: orgId, status: { in: ['ACTIVE', 'ON_NOTICE', 'ONBOARDING'] } },
+          select: {
+            id: true,
+            status: true,
+            salaryStructures: { where: { effectiveTo: null }, select: { monthlyCtc: true } },
+          },
+        }),
+        prisma.payrollPeriod.findMany({
+          where: { organizationId: orgId },
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          take: 1,
+        }),
+        prisma.payrollRun.findMany({
+          where: { organizationId: orgId },
+          include: { payrollPeriod: true },
+          orderBy: { createdAt: 'desc' },
+          take: 6,
+        }),
+        prisma.payslip.count({ where: { organizationId: orgId, isPublished: true } }),
+        prisma.attendanceCorrection.count({ where: { organizationId: orgId, status: 'PENDING' } }),
+      ]);
+
+      const withSalary = employees.filter((e) => e.salaryStructures.length > 0);
+      const withoutSalary = employees.filter((e) => e.salaryStructures.length === 0);
+      const estimatedMonthly = withSalary.reduce((sum, e) => sum + Number(e.salaryStructures[0].monthlyCtc), 0);
+      const latestRun = runs[0] || null;
+      const pendingApprovals = runs.filter((r) => r.status === PayrollStatus.UNDER_REVIEW).length;
+
+      res.json({
+        totalEligibleEmployees: employees.length,
+        employeesWithSalary: withSalary.length,
+        employeesMissingSalary: withoutSalary.length,
+        estimatedMonthlyPayroll: estimatedMonthly,
+        currentPeriod: periods[0] || null,
+        latestRun,
+        pendingApprovals,
+        unresolvedExceptions: withoutSalary.length + pendingCorrections + (latestRun?.exceptionCount ?? 0),
+        publishedPayslips: payslipsCount,
+        recentRuns: runs,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.get(
+  '/exceptions',
+  requirePermission(PERMISSIONS.ANALYTICS_PAYROLL_READ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const [employees, pendingCorrections, runEntries] = await Promise.all([
+        prisma.employee.findMany({
+          where: { organizationId: orgId, status: { in: ['ACTIVE', 'ON_NOTICE', 'ONBOARDING'] } },
+          include: {
+            salaryStructures: { where: { effectiveTo: null } },
+            shiftAssignments: { where: { effectiveTo: null } },
+          },
+        }),
+        prisma.attendanceCorrection.findMany({
+          where: { organizationId: orgId, status: 'PENDING' },
+          include: { employee: { select: { id: true, fullName: true, employeeCode: true } }, attendanceRecord: true },
+        }),
+        prisma.payrollEntry.findMany({
+          where: { hasException: true, payrollRun: { organizationId: orgId } },
+          include: {
+            employee: { select: { id: true, fullName: true, employeeCode: true } },
+            payrollRun: { include: { payrollPeriod: true } },
+          },
+        }),
+      ]);
+
+      const exceptions: Array<{
+        id: string;
+        employeeId: string;
+        employeeName: string;
+        employeeCode: string;
+        type: string;
+        severity: 'BLOCKING' | 'WARNING';
+        description: string;
+        recommendedAction: string;
+        status: 'OPEN' | 'RESOLVED';
+      }> = [];
+
+      for (const emp of employees) {
+        if (emp.salaryStructures.length === 0) {
+          exceptions.push({
+            id: `missing-sal-${emp.id}`,
+            employeeId: emp.id,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            type: 'MISSING_SALARY_ASSIGNMENT',
+            severity: emp.status === 'ACTIVE' ? 'BLOCKING' : 'WARNING',
+            description: `${emp.fullName} does not have an active salary structure assignment.`,
+            recommendedAction: 'Assign a salary structure under Employee Salary Assignments.',
+            status: 'OPEN',
+          });
+        }
+        if (emp.shiftAssignments.length === 0) {
+          exceptions.push({
+            id: `missing-shift-${emp.id}`,
+            employeeId: emp.id,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            type: 'MISSING_SHIFT_ASSIGNMENT',
+            severity: 'WARNING',
+            description: `${emp.fullName} has no active shift assignment.`,
+            recommendedAction: 'Assign a working shift in Employee Directory.',
+            status: 'OPEN',
+          });
+        }
+      }
+
+      for (const corr of pendingCorrections) {
+        exceptions.push({
+          id: `corr-${corr.id}`,
+          employeeId: corr.employeeId,
+          employeeName: corr.employee.fullName,
+          employeeCode: corr.employee.employeeCode,
+          type: 'PENDING_ATTENDANCE_CORRECTION',
+          severity: 'WARNING',
+          description: `Attendance correction is still pending for ${corr.attendanceRecord.shiftDate.toISOString().slice(0, 10)}.`,
+          recommendedAction: 'Approve or reject the attendance correction before finalizing payroll.',
+          status: 'OPEN',
+        });
+      }
+
+      for (const entry of runEntries) {
+        exceptions.push({
+          id: `entry-${entry.id}`,
+          employeeId: entry.employeeId,
+          employeeName: entry.employee.fullName,
+          employeeCode: entry.employee.employeeCode,
+          type: 'CALCULATION_EXCEPTION',
+          severity: 'BLOCKING',
+          description: entry.exceptionReason || 'Payroll calculation exception detected.',
+          recommendedAction: 'Review deductions or attendance inputs and recalculate.',
+          status: 'OPEN',
+        });
+      }
+
+      res.json({ exceptions });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // Payroll Periods & Runs
 payrollRouter.get(
   '/runs',
@@ -699,12 +857,12 @@ payrollRouter.post(
       }
 
       const period = run.payrollPeriod;
-      const eligibleDays = new Date(Date.UTC(period.year, period.month, 0)).getUTCDate();
+      const totalPeriodDays = new Date(Date.UTC(period.year, period.month, 0)).getUTCDate();
       const settings = await prisma.organizationSettings.findUnique({ where: { organizationId: orgId } });
       const overtimeMultiplier = Number(settings?.overtimeMultiplier ?? 1.5);
 
       const employees = await prisma.employee.findMany({
-        where: { organizationId: orgId, status: { in: ['ACTIVE', 'ON_NOTICE'] } },
+        where: { organizationId: orgId, status: { in: ['ACTIVE', 'ON_NOTICE', 'ONBOARDING'] } },
         include: {
           salaryStructures: {
             where: {
@@ -733,10 +891,17 @@ payrollRouter.post(
         },
       });
 
+      const MS_PER_DAY = 86400000;
       const batchEmployees = employees
         .filter((e) => e.salaryStructures.length > 0)
         .map((e) => {
           const sal = e.salaryStructures[0];
+          const overrides = (sal.overridesJson as Record<string, number> | null) || {};
+          const startTs = Math.max(period.startDate.getTime(), e.joiningDate.getTime(), sal.effectiveFrom.getTime());
+          const endTs = Math.min(period.endDate.getTime(), e.lastWorkingDate ? e.lastWorkingDate.getTime() : period.endDate.getTime());
+          const empEligibleDays = Math.max(0, Math.floor((endTs - startTs) / MS_PER_DAY) + 1);
+          if (empEligibleDays === 0) return null;
+
           const unpaidLeaveDays = e.leaveRequests
             .filter((lr) => !lr.leaveType.isPaid)
             .reduce((acc, lr) => acc + Number(lr.daysCount), 0);
@@ -757,7 +922,8 @@ payrollRouter.post(
             employee_code: e.employeeCode,
             full_name: e.fullName,
             monthly_ctc: sal.monthlyCtc.toString(),
-            eligible_days: eligibleDays.toString(),
+            eligible_days: empEligibleDays.toString(),
+            total_period_days: totalPeriodDays.toString(),
             unpaid_leave_days: unpaidLeaveDays.toString(),
             overtime_hours: overtimeHours.toString(),
             overtime_multiplier: overtimeMultiplier.toString(),
@@ -766,11 +932,22 @@ payrollRouter.post(
               name: i.salaryComponent.name,
               component_type: i.salaryComponent.componentType,
               calc_mode: i.salaryComponent.calcMode,
-              amount_or_percent: i.amountOrPercent.toString(),
+              amount_or_percent: String(overrides[i.salaryComponent.code] ?? i.amountOrPercent),
             })),
             adjustments: empAdjustments,
           };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (batchEmployees.length === 0) {
+        await prisma.payrollRun.update({
+          where: { id: run.id },
+          data: { status: PayrollStatus.DRAFT },
         });
+        throw new BadRequestError(
+          'No eligible employees with active salary assignments found for this payroll period.'
+        );
+      }
 
       const inputHash = sha256Json({ period: { year: period.year, month: period.month }, batchEmployees });
       if (run.status === PayrollStatus.CALCULATED && run.inputHash === inputHash) {
@@ -962,6 +1139,9 @@ payrollRouter.post(
       if (!run) throw new NotFoundError('Payroll run not found');
       if (run.status !== PayrollStatus.CALCULATED) {
         throw new BadRequestError('Only calculated payroll runs can be submitted for approval.');
+      }
+      if (run.employeeCount <= 0) {
+        throw new BadRequestError('An empty payroll run with zero employees cannot be submitted for approval.');
       }
       if (run.exceptionCount > 0) {
         throw new BadRequestError('Resolve all payroll exceptions before submitting for approval.');

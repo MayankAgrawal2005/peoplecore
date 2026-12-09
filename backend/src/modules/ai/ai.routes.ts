@@ -175,6 +175,46 @@ aiRouter.post('/chat', async (req: Request, res: Response, next: NextFunction) =
       take: 40,
     });
 
+    // Fetch personal employee context (strictly scoped to authenticated employee)
+    let userContext: Record<string, unknown> = { role: req.auth!.role };
+    if (req.auth!.employeeId) {
+      const year = new Date().getUTCFullYear();
+      const [balances, shiftAssignment, pendingOnboarding] = await Promise.all([
+        prisma.leaveBalance.findMany({
+          where: { organizationId: orgId, employeeId: req.auth!.employeeId, year },
+          include: { leaveType: { select: { name: true, code: true } } },
+        }),
+        prisma.shiftAssignment.findFirst({
+          where: { organizationId: orgId, employeeId: req.auth!.employeeId, effectiveTo: null },
+          include: { shift: true },
+          orderBy: { effectiveFrom: 'desc' },
+        }),
+        prisma.onboardingTask.count({
+          where: { organizationId: orgId, employeeId: req.auth!.employeeId, status: { in: ['PENDING', 'IN_PROGRESS', 'REJECTED'] } },
+        }),
+      ]);
+      userContext = {
+        role: req.auth!.role,
+        leave_balances: balances.map((b) => ({
+          name: b.leaveType.name,
+          code: b.leaveType.code,
+          available: Number(b.available),
+          used: Number(b.used),
+          reserved: Number(b.reserved),
+        })),
+        assigned_shift: shiftAssignment?.shift
+          ? {
+              name: shiftAssignment.shift.name,
+              code: shiftAssignment.shift.code,
+              start_minutes: shiftAssignment.shift.startTimeMinutes,
+              end_minutes: shiftAssignment.shift.endTimeMinutes,
+              grace_minutes: shiftAssignment.shift.graceMinutes,
+            }
+          : null,
+        pending_onboarding_tasks: pendingOnboarding,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), env.AI_TIMEOUT_MS);
 
@@ -202,6 +242,7 @@ aiRouter.post('/chat', async (req: Request, res: Response, next: NextFunction) =
         body: JSON.stringify({
           query: input.message,
           role: req.auth!.role,
+          user_context: userContext,
           chunks: authorizedChunks.map((c) => ({
             title: c.knowledgeDocument.title,
             content: c.content,

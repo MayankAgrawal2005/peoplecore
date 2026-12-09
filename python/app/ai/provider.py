@@ -92,11 +92,12 @@ async def generate_hr_response(
     # Filter out any retrieved chunk that itself contains embedded injection attempts
     safe_chunks = [c for c in retrieved_chunks if not detect_security_violation(c.get("content", ""))]
 
-    if settings.AI_PROVIDER == "openai_compatible" and settings.AI_BASE_URL and settings.AI_API_KEY:
+    if settings.AI_PROVIDER in ("openai_compatible", "groq") and settings.AI_BASE_URL and settings.AI_API_KEY:
         try:
             context_text = "\n\n".join(
                 f"[{c['title']}]: {c['content']}" for c in safe_chunks[:4]
             )
+            emp_context = f"Employee Personal Context: {user_context}" if len(user_context) > 1 else ""
             async with httpx.AsyncClient(timeout=settings.AI_TIMEOUT_SECONDS) as client:
                 resp = await client.post(
                     f"{settings.AI_BASE_URL.rstrip('/')}/chat/completions",
@@ -109,12 +110,13 @@ async def generate_hr_response(
                                 "role": "system",
                                 "content": (
                                     "You are PeopleCore HR Assistant. Answer ONLY using the authorized policy "
-                                    "context provided. Never invent salary numbers or bypass approvals."
+                                    "context and the authenticated employee's personal context provided. "
+                                    "Never invent salary numbers or bypass approvals."
                                 ),
                             },
                             {
                                 "role": "user",
-                                "content": f"Policy Context:\n{context_text}\n\nQuestion: {user_query}",
+                                "content": f"Policy Context:\n{context_text or 'No policy chunks matched.'}\n\n{emp_context}\n\nQuestion: {user_query}",
                             },
                         ],
                     },
@@ -140,10 +142,23 @@ async def generate_hr_response(
             pass
 
     if not safe_chunks:
-        answer = (
-            "[AI Demo/Mock Mode] I could not find an authorized company policy document matching your question. "
-            "Please contact your HR Officer or check the Company Policies section."
-        )
+        balances = user_context.get("leave_balances") or []
+        shift = user_context.get("assigned_shift")
+        if "leave" in user_query.lower() and balances:
+            bal_text = ", ".join(f"{b['name']}: {b['available']} available ({b['used']} used)" for b in balances)
+            answer = f"[AI Demo/Mock Mode] Your current leave balances are: {bal_text}."
+        elif "shift" in user_query.lower() and shift:
+            s_h, s_m = divmod(shift["start_minutes"], 60)
+            e_h, e_m = divmod(shift["end_minutes"], 60)
+            answer = (
+                f"[AI Demo/Mock Mode] Your assigned shift is {shift['name']} ({shift['code']}) "
+                f"from {s_h:02d}:{s_m:02d} to {e_h:02d}:{e_m:02d} with a {shift['grace_minutes']}-minute grace period."
+            )
+        else:
+            answer = (
+                "[AI Demo/Mock Mode] I could not find an authorized company policy document matching your question. "
+                "Please contact your HR Officer or check the Company Policies section."
+            )
     else:
         top = safe_chunks[0]
         answer = (

@@ -16,7 +16,7 @@ class ComponentInput(BaseModel):
     code: str
     name: str
     component_type: Literal["EARNING", "DEDUCTION"]
-    calc_mode: Literal["FIXED", "PERCENT_OF_BASIC", "PERCENT_OF_GROSS"]
+    calc_mode: Literal["FIXED", "PERCENT_OF_BASIC", "PERCENT_OF_GROSS", "PAYROLL_RULE"]
     amount_or_percent: Decimal
 
 
@@ -26,6 +26,7 @@ class EmployeePayrollInput(BaseModel):
     full_name: str
     monthly_ctc: Decimal
     eligible_days: Decimal = Field(gt=Decimal("0"))
+    total_period_days: Decimal | None = None
     unpaid_leave_days: Decimal = Field(ge=Decimal("0"), default=Decimal("0"))
     overtime_hours: Decimal = Field(ge=Decimal("0"), default=Decimal("0"))
     overtime_multiplier: Decimal = Field(ge=Decimal("1"), default=Decimal("1.50"))
@@ -74,8 +75,9 @@ class PayrollBatchResponse(BaseModel):
 
 def calculate_employee_payroll(emp: EmployeePayrollInput) -> EmployeePayrollResult:
     eligible_days = emp.eligible_days
+    total_period_days = emp.total_period_days if (emp.total_period_days and emp.total_period_days > Decimal("0")) else eligible_days
     payable_days = max(Decimal("0"), eligible_days - emp.unpaid_leave_days)
-    proration_ratio = payable_days / eligible_days
+    proration_ratio = payable_days / total_period_days
 
     # Determine Basic first for PERCENT_OF_BASIC components
     basic_item = next((c for c in emp.components if c.code.upper() == "BASIC"), None)
@@ -119,9 +121,9 @@ def calculate_employee_payroll(emp: EmployeePayrollInput) -> EmployeePayrollResu
             )
         )
 
-    # 2. Overtime Earning (hourly rate based on full_basic / (eligible_days * 8))
+    # 2. Overtime Earning (hourly rate based on full_basic / (total_period_days * 8))
     if emp.overtime_hours > Decimal("0"):
-        hourly_rate = full_basic / (eligible_days * Decimal("8"))
+        hourly_rate = full_basic / (total_period_days * Decimal("8"))
         ot_amount = round_currency(hourly_rate * emp.overtime_hours * emp.overtime_multiplier)
         gross_earnings += ot_amount
         calculated_components.append(

@@ -104,9 +104,13 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const refreshAuth = async () => {
     try {
       const data = await apiRequest<{ user: AuthUser; organization: AuthOrganization | null }>('/auth/me');
+      if (data.user?.id !== user?.id) {
+        queryClient.clear();
+      }
       setUser(data.user);
       setOrganization(data.organization);
     } catch {
+      queryClient.clear();
       setUser(null);
       setOrganization(null);
     } finally {

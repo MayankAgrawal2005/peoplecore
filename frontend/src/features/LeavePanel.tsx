@@ -6,6 +6,8 @@ import { notifyError, notifySuccess } from '@/lib/notify';
 import { StatusBadge } from '@/components/ui/DesignSystem';
 import { apiRequest, ApiError } from '@/lib/api';
 
+import { useAuth } from '@/providers/AppProviders';
+
 interface LeaveType {
   id: string;
   name: string;
@@ -32,6 +34,8 @@ interface LeaveRequestItem {
 }
 
 export function LeavePanel({ canApprove = false, heading }: { canApprove?: boolean; heading?: string }) {
+  const { user } = useAuth();
+  const scope = canApprove ? 'org' : 'self';
   const qc = useQueryClient();
   const [leaveTypeId, setLeaveTypeId] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -40,16 +44,16 @@ export function LeavePanel({ canApprove = false, heading }: { canApprove?: boole
   const [reason, setReason] = useState('');
 
   const { data: typesData } = useQuery({
-    queryKey: ['leave-types'],
+    queryKey: ['leave-types', user?.id],
     queryFn: () => apiRequest<{ types: LeaveType[] }>('/leave/types'),
   });
   const { data: balData } = useQuery({
-    queryKey: ['leave-balances'],
-    queryFn: () => apiRequest<{ balances: LeaveBalance[] }>('/leave/balances'),
+    queryKey: ['leave-balances', user?.id, scope],
+    queryFn: () => apiRequest<{ balances: LeaveBalance[] }>(`/leave/balances${scope === 'self' ? '?scope=self' : ''}`),
   });
   const { data: reqData } = useQuery({
-    queryKey: ['leave-requests'],
-    queryFn: () => apiRequest<{ requests: LeaveRequestItem[] }>('/leave/requests'),
+    queryKey: ['leave-requests', user?.id, scope],
+    queryFn: () => apiRequest<{ requests: LeaveRequestItem[] }>(`/leave/requests${scope === 'self' ? '?scope=self' : ''}`),
   });
 
   const applyMutation = useMutation({

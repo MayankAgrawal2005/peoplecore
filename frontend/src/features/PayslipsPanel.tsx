@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 
+import { useAuth } from '@/providers/AppProviders';
+
 interface PayslipItem {
   id: string;
   referenceCode: string;
@@ -17,10 +19,11 @@ interface PayslipItem {
   employee?: { fullName: string; employeeCode: string };
 }
 
-export function PayslipsPanel() {
+export function PayslipsPanel({ scope = 'org' }: { scope?: 'self' | 'org' }) {
+  const { user } = useAuth();
   const { data, isLoading } = useQuery({
-    queryKey: ['payslips'],
-    queryFn: () => apiRequest<{ payslips: PayslipItem[] }>('/payslips'),
+    queryKey: ['payslips', user?.id, scope],
+    queryFn: () => apiRequest<{ payslips: PayslipItem[] }>(`/payslips${scope === 'self' ? '?scope=self' : ''}`),
   });
 
   const payslips = data?.payslips ?? [];

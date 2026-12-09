@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Edit2, Layers, Plus, Trash2, UserCheck, X } from 'lucide-react';
+import { Copy, Edit2, Eye, Layers, Plus, Trash2, UserCheck, X } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 import { notifyError, notifySuccess } from '@/lib/notify';
 import {
@@ -101,6 +101,7 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
     overtimeRule: 'Approved hours × hourly rate',
   });
   const [structRows, setStructRows] = useState<Array<{ salaryComponentId: string; amountOrPercent: number }>>([]);
+  const [viewingStruct, setViewingStruct] = useState<SalaryStructureItem | null>(null);
   const [deletingStruct, setDeletingStruct] = useState<SalaryStructureItem | null>(null);
 
   // Assignment state
@@ -110,6 +111,8 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
     effectiveFrom: new Date().toISOString().slice(0, 10),
     revisionReason: '',
   });
+  const [assignOverrides, setAssignOverrides] = useState<Record<string, number>>({});
+  const [viewingAssign, setViewingAssign] = useState<AssignmentItem | null>(null);
   const [deletingAssign, setDeletingAssign] = useState<AssignmentItem | null>(null);
 
   const compsQuery = useQuery({
@@ -269,20 +272,28 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
   });
 
   const assignSalary = useMutation({
-    mutationFn: () =>
-      apiRequest('/payroll/structures/assign', {
+    mutationFn: () => {
+      const cleanOverrides = Object.fromEntries(
+        Object.entries(assignOverrides).filter(([, v]) => Number.isFinite(v) && v >= 0)
+      );
+      return apiRequest('/payroll/structures/assign', {
         method: 'POST',
         body: JSON.stringify({
           employeeId: assignForm.employeeId || employees[0]?.id,
           salaryStructureId: assignForm.salaryStructureId || structures[0]?.id,
           effectiveFrom: assignForm.effectiveFrom,
           revisionReason: assignForm.revisionReason || undefined,
+          overridesJson: Object.keys(cleanOverrides).length > 0 ? cleanOverrides : undefined,
         }),
-      }),
+      });
+    },
     onSuccess: () => {
       notifySuccess('Salary structure assigned to employee');
       setAssignForm((f) => ({ ...f, revisionReason: '' }));
+      setAssignOverrides({});
       void qc.invalidateQueries({ queryKey: ['salary-assignments'] });
+      void qc.invalidateQueries({ queryKey: ['salary-structures'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-overview'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to assign salary structure'),
   });
@@ -293,6 +304,7 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
       notifySuccess('Salary assignment removed');
       setDeletingAssign(null);
       void qc.invalidateQueries({ queryKey: ['salary-assignments'] });
+      void qc.invalidateQueries({ queryKey: ['salary-structures'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to remove assignment'),
   });
@@ -409,7 +421,13 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
                       <td className="px-4 py-3 font-mono text-xs">{c.code}</td>
                       <td className="px-4 py-3"><StatusBadge status={c.componentType} /></td>
                       <td className="px-4 py-3 text-xs">{c.calcMode.replace(/_/g, ' ')}</td>
-                      <td className="px-4 py-3 font-mono text-xs">{c.defaultValue}</td>
+                      <td className="px-4 py-3 font-mono text-xs">
+                        {c.calcMode.startsWith('PERCENT')
+                          ? `${Number(c.defaultValue)}%`
+                          : c.calcMode === 'PAYROLL_RULE'
+                          ? 'Rule'
+                          : `₹${Number(c.defaultValue).toLocaleString('en-IN')}`}
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1.5">
                           <button type="button" onClick={() => setEditingComp(c)} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs">
@@ -568,10 +586,34 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
                       <td className="px-4 py-3 text-xs">{s.items.length} components</td>
                       <td className="px-4 py-3 text-xs">{s._count?.employeeSalaries ?? 0} employee(s)</td>
                       <td className="px-4 py-3 text-xs">{s.effectiveFrom.slice(0, 10)}</td>
-                      <td className="px-4 py-3 text-right">
-                        <button type="button" onClick={() => setDeletingStruct(s)} className="inline-flex items-center gap-1 rounded-lg border border-rose-300 px-2.5 py-1 text-xs text-rose-600">
-                          <Trash2 className="h-3 w-3" /> Delete
-                        </button>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-1.5">
+                          <button type="button" onClick={() => setViewingStruct(s)} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs">
+                            <Eye className="h-3 w-3" /> View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStructForm((f) => ({
+                                ...f,
+                                name: `${s.name} Copy`,
+                                code: `${s.code || 'STR'}-V${s.version + 1}`,
+                              }));
+                              setStructRows(
+                                s.items.map((i) => ({
+                                  salaryComponentId: i.salaryComponentId,
+                                  amountOrPercent: Number(i.amountOrPercent),
+                                }))
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs"
+                          >
+                            <Copy className="h-3 w-3" /> Duplicate
+                          </button>
+                          <button type="button" onClick={() => setDeletingStruct(s)} className="inline-flex items-center gap-1 rounded-lg border border-rose-300 px-2.5 py-1 text-xs text-rose-600">
+                            <Trash2 className="h-3 w-3" /> Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -621,10 +663,38 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
             </div>
 
             {selectedStructure && (
-              <div className="grid gap-3 sm:grid-cols-3 rounded-xl bg-[var(--bg-elevated)] p-4 text-sm">
-                <div><span className="text-xs text-[var(--text-secondary)] block">Monthly Gross</span><strong>₹{selectedStructurePreview.gross.toLocaleString('en-IN')}</strong></div>
-                <div><span className="text-xs text-[var(--text-secondary)] block">Deductions</span><strong className="text-rose-600">₹{selectedStructurePreview.deductions.toLocaleString('en-IN')}</strong></div>
-                <div><span className="text-xs text-[var(--text-secondary)] block">Estimated Net</span><strong className="text-emerald-600">₹{selectedStructurePreview.net.toLocaleString('en-IN')}</strong></div>
+              <div className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-3 rounded-xl bg-[var(--bg-elevated)] p-4 text-sm">
+                  <div><span className="text-xs text-[var(--text-secondary)] block">Monthly Gross</span><strong>₹{selectedStructurePreview.gross.toLocaleString('en-IN')}</strong></div>
+                  <div><span className="text-xs text-[var(--text-secondary)] block">Deductions</span><strong className="text-rose-600">₹{selectedStructurePreview.deductions.toLocaleString('en-IN')}</strong></div>
+                  <div><span className="text-xs text-[var(--text-secondary)] block">Estimated Net</span><strong className="text-emerald-600">₹{selectedStructurePreview.net.toLocaleString('en-IN')}</strong></div>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {selectedStructure.items.map((item) => (
+                    <div key={item.id} className="rounded-xl border p-2.5 bg-[var(--bg-canvas)]">
+                      <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                        {item.salaryComponent.code} Override (Default: {item.salaryComponent.calcMode.startsWith('PERCENT') ? `${item.amountOrPercent}%` : `₹${item.amountOrPercent}`})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder={String(item.amountOrPercent)}
+                        value={assignOverrides[item.salaryComponent.code] ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAssignOverrides((prev) => {
+                            const next = { ...prev };
+                            if (val === '') delete next[item.salaryComponent.code];
+                            else next[item.salaryComponent.code] = Number(val);
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-lg border bg-[var(--bg-surface)] px-2 py-1 text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -661,10 +731,15 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
                       <td className="px-4 py-3 font-mono">₹{Number(a.monthlyCtc).toLocaleString('en-IN')}</td>
                       <td className="px-4 py-3 text-xs">{a.effectiveFrom.slice(0, 10)}</td>
                       <td className="px-4 py-3"><StatusBadge status={a.isActive && !a.effectiveTo ? 'ACTIVE' : 'HISTORICAL'} /></td>
-                      <td className="px-4 py-3 text-right">
-                        <button type="button" onClick={() => setDeletingAssign(a)} className="inline-flex items-center gap-1 rounded-lg border border-rose-300 px-2.5 py-1 text-xs text-rose-600">
-                          <Trash2 className="h-3 w-3" /> Delete
-                        </button>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-1.5">
+                          <button type="button" onClick={() => setViewingAssign(a)} className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs">
+                            <Eye className="h-3 w-3" /> View
+                          </button>
+                          <button type="button" onClick={() => setDeletingAssign(a)} className="inline-flex items-center gap-1 rounded-lg border border-rose-300 px-2.5 py-1 text-xs text-rose-600">
+                            <Trash2 className="h-3 w-3" /> Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -695,6 +770,51 @@ export function SalarySetupPanel({ initialTab = 'components' }: { initialTab?: '
               <button type="submit" className="rounded-xl btn-primary px-4 py-2 text-sm font-semibold">Save</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {viewingStruct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-w-lg w-full rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold">{viewingStruct.name} (v{viewingStruct.version})</h3>
+              <button type="button" onClick={() => setViewingStruct(null)}><X className="h-5 w-5" /></button>
+            </div>
+            <div className="divide-y text-sm">
+              {viewingStruct.items.map((i) => (
+                <div key={i.id} className="py-2 flex justify-between">
+                  <span>{i.salaryComponent.name} ({i.salaryComponent.code})</span>
+                  <span className="font-mono">
+                    {i.salaryComponent.calcMode.startsWith('PERCENT') ? `${i.amountOrPercent}%` : `₹${Number(i.amountOrPercent).toLocaleString('en-IN')}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {viewingAssign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-w-lg w-full rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold">Salary Breakdown — {viewingAssign.employee.fullName}</h3>
+              <button type="button" onClick={() => setViewingAssign(null)}><X className="h-5 w-5" /></button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Structure: {viewingAssign.salaryStructure.name} • Effective: {viewingAssign.effectiveFrom.slice(0, 10)} • Monthly Gross: ₹{Number(viewingAssign.monthlyCtc).toLocaleString('en-IN')}
+            </p>
+            <div className="divide-y text-sm">
+              {viewingAssign.salaryStructure.items.map((i) => (
+                <div key={i.id} className="py-2 flex justify-between">
+                  <span>{i.salaryComponent.name} ({i.salaryComponent.componentType})</span>
+                  <span className="font-mono">
+                    {i.salaryComponent.calcMode.startsWith('PERCENT') ? `${i.amountOrPercent}%` : `₹${Number(i.amountOrPercent).toLocaleString('en-IN')}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 

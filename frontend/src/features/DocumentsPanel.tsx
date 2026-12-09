@@ -40,9 +40,9 @@ interface DocumentItem {
   employee?: { id: string; fullName: string; employeeCode: string } | null;
 }
 
-export function DocumentsPanel() {
+export function DocumentsPanel({ scope = 'org' }: { scope?: 'self' | 'org' }) {
   const { user } = useAuth();
-  const isHrOrAdmin = user?.role === 'HR_OFFICER' || user?.role === 'COMPANY_ADMIN';
+  const isHrOrAdmin = (user?.role === 'HR_OFFICER' || user?.role === 'COMPANY_ADMIN') && scope === 'org';
   const qc = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
@@ -72,8 +72,8 @@ export function DocumentsPanel() {
   const [rejectReason, setRejectReason] = useState('');
 
   const docsQuery = useQuery({
-    queryKey: ['documents'],
-    queryFn: () => apiRequest<{ documents: DocumentItem[] }>('/documents'),
+    queryKey: ['documents', user?.id, scope],
+    queryFn: () => apiRequest<{ documents: DocumentItem[] }>(`/documents${scope === 'self' ? '?scope=self' : ''}`),
   });
 
   const empsQuery = useQuery({
@@ -191,6 +191,15 @@ export function DocumentsPanel() {
       void qc.invalidateQueries({ queryKey: ['documents'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to delete document'),
+  });
+
+  const indexMutation = useMutation({
+    mutationFn: (id: string) => apiRequest<{ chunksCount: number }>(`/documents/${id}/index`, { method: 'POST' }),
+    onSuccess: (res) => {
+      notifySuccess(`Policy indexed for AI Assistant (${res.chunksCount} chunk(s))`);
+      void qc.invalidateQueries({ queryKey: ['documents'] });
+    },
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to index policy'),
   });
 
   const handleDownload = async (id: string) => {
@@ -418,6 +427,16 @@ export function DocumentsPanel() {
                             <button type="button" onClick={() => setReplacingDoc(d)} className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs hover:bg-[var(--bg-muted)]">
                               <RefreshCw className="h-3 w-3" /> Replace
                             </button>
+                            {d.category === 'POLICY' && (
+                              <button
+                                type="button"
+                                disabled={indexMutation.isPending}
+                                onClick={() => indexMutation.mutate(d.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-blue-400 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                              >
+                                Index AI
+                              </button>
+                            )}
                             {d.status === 'UPLOADED' && (
                               <>
                                 <button type="button" onClick={() => verifyMutation.mutate({ id: d.id, status: 'VERIFIED' })} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-xs font-semibold text-white">

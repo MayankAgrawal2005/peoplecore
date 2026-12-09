@@ -13,11 +13,12 @@ payslipRouter.use(requireAuth, requireTenant);
 payslipRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
+    const scopeSelf = req.query.scope === 'self';
     const isPayrollOrAdmin =
       req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.PAYROLL_SPECIALIST;
 
     const where: Record<string, unknown> = { organizationId: orgId };
-    if (!isPayrollOrAdmin) {
+    if (scopeSelf || !isPayrollOrAdmin) {
       where.employeeId = req.auth!.employeeId ?? '__none__';
       where.isPublished = true;
     }

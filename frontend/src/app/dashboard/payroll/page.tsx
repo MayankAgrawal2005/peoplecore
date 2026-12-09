@@ -49,13 +49,15 @@ export default function PayrollDashboard() {
       activeTab={tab}
       onSelectTab={setTab}
     >
-      {(tab === 'overview' || tab === 'periods' || tab === 'runs' || tab === 'exceptions' || tab === 'exports') && (
-        <PayrollPanel canApprove={false} />
-      )}
+      {tab === 'overview' && <PayrollPanel key="ov" canApprove={false} section="overview" />}
       {tab === 'components' && <SalarySetupPanel key="comp" initialTab="components" />}
       {tab === 'structures' && <SalarySetupPanel key="struct" initialTab="structures" />}
       {tab === 'assignments' && <SalarySetupPanel key="assign" initialTab="assignments" />}
-      {tab === 'payslips' && <PayslipsPanel />}
+      {tab === 'periods' && <PayrollPanel key="per" canApprove={false} section="periods" />}
+      {tab === 'runs' && <PayrollPanel key="runs" canApprove={false} section="runs" />}
+      {tab === 'exceptions' && <PayrollPanel key="exc" canApprove={false} section="exceptions" />}
+      {tab === 'payslips' && <PayslipsPanel scope="org" />}
+      {tab === 'exports' && <PayrollPanel key="exp" canApprove={false} section="exports" />}
       {tab === 'settlements' && <OffboardingPanel isHr={false} />}
       {tab === 'reports' && <AnalyticsPanel />}
       {tab === 'my-workspace' && <MyWorkspacePanel />}

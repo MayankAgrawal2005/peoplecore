@@ -43,12 +43,13 @@ documentRouter.use(requireAuth, requireTenant);
 documentRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
+    const scopeSelf = req.query.scope === 'self';
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
     const where: Record<string, unknown> = {
       organizationId: orgId,
       status: { not: DocumentStatus.DELETED },
     };
-    if (!isHrOrAdmin) {
+    if (scopeSelf || !isHrOrAdmin) {
       where.OR = [
         { employeeId: req.auth!.employeeId ?? '__none__', employeeVisible: true },
         { category: DocumentCategory.POLICY },
@@ -180,6 +181,67 @@ documentRouter.post(
         },
       });
 
+      // If this is an AI-indexed company policy, chunk and store it in KnowledgeDocument/KnowledgeChunk
+      if (doc.category === DocumentCategory.POLICY && doc.aiIndexed) {
+        const extractedText = file.mimetype.startsWith('text/')
+          ? file.buffer.toString('utf-8')
+          : `${doc.title}\n${doc.description || ''}`;
+        if (extractedText.trim().length >= 10) {
+          try {
+            const pyRes = await fetch(`${env.PYTHON_SERVICE_URL}/ai/chunk`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-internal-token': env.INTERNAL_SERVICE_TOKEN,
+              },
+              body: JSON.stringify({ text: extractedText }),
+            });
+            let contentHash = crypto.createHash('sha256').update(extractedText).digest('hex');
+            let embeddingModel = env.AI_EMBEDDING_MODEL;
+            let chunks: Array<{ chunk_index: number; content: string }> = [{ chunk_index: 0, content: extractedText }];
+            if (pyRes.ok) {
+              const pyData = (await pyRes.json()) as {
+                content_hash: string;
+                embedding_model: string;
+                chunks: Array<{ chunk_index: number; content: string }>;
+              };
+              contentHash = pyData.content_hash;
+              embeddingModel = pyData.embedding_model;
+              chunks = pyData.chunks;
+            }
+            const allowedRoles = [
+              Role.COMPANY_ADMIN,
+              Role.HR_OFFICER,
+              Role.MANAGER,
+              Role.PAYROLL_SPECIALIST,
+              Role.EMPLOYEE,
+            ];
+            await prisma.knowledgeDocument.create({
+              data: {
+                organizationId: orgId,
+                title: doc.title,
+                category: doc.policyCategory || 'HR_POLICY',
+                contentHash,
+                allowedRoles,
+                embeddingModel,
+                embeddingVersion: '1.0',
+                chunks: {
+                  create: chunks.map((c) => ({
+                    organizationId: orgId,
+                    chunkIndex: c.chunk_index,
+                    content: c.content,
+                    allowedRoles,
+                    embeddingModel,
+                  })),
+                },
+              },
+            });
+          } catch {
+            // Non-fatal: policy upload still succeeds; HR can retry indexing via POST /documents/:id/index
+          }
+        }
+      }
+
       await recordAudit({
         organizationId: orgId,
         actorUserId: req.auth!.userId,
@@ -192,6 +254,102 @@ documentRouter.post(
       });
 
       res.status(201).json({ document: doc });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+documentRouter.post(
+  '/:id/index',
+  requirePermission(PERMISSIONS.DOCUMENT_MANAGE_ALL),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const doc = await prisma.document.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId, category: DocumentCategory.POLICY, status: { not: DocumentStatus.DELETED } },
+      });
+      if (!doc) throw new NotFoundError('Policy document not found');
+
+      let extractedText = `${doc.title}\n${doc.description || ''}`;
+      if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY && doc.mimeType.startsWith('text/')) {
+        const signRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/sign/${doc.storageBucket}/${doc.storagePath}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+            apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ expiresIn: 120 }),
+        });
+        if (signRes.ok) {
+          const signData = (await signRes.json()) as { signedURL?: string };
+          if (signData.signedURL) {
+            const fileRes = await fetch(`${env.SUPABASE_URL}/storage/v1${signData.signedURL}`);
+            if (fileRes.ok) {
+              extractedText = await fileRes.text();
+            }
+          }
+        }
+      }
+
+      const pyRes = await fetch(`${env.PYTHON_SERVICE_URL}/ai/chunk`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-token': env.INTERNAL_SERVICE_TOKEN,
+        },
+        body: JSON.stringify({ text: extractedText }),
+      });
+      let contentHash = crypto.createHash('sha256').update(extractedText).digest('hex');
+      let embeddingModel = env.AI_EMBEDDING_MODEL;
+      let chunks: Array<{ chunk_index: number; content: string }> = [{ chunk_index: 0, content: extractedText }];
+      if (pyRes.ok) {
+        const pyData = (await pyRes.json()) as {
+          content_hash: string;
+          embedding_model: string;
+          chunks: Array<{ chunk_index: number; content: string }>;
+        };
+        contentHash = pyData.content_hash;
+        embeddingModel = pyData.embedding_model;
+        chunks = pyData.chunks;
+      }
+
+      const allowedRoles = [
+        Role.COMPANY_ADMIN,
+        Role.HR_OFFICER,
+        Role.MANAGER,
+        Role.PAYROLL_SPECIALIST,
+        Role.EMPLOYEE,
+      ];
+
+      await prisma.knowledgeDocument.updateMany({
+        where: { organizationId: orgId, title: doc.title, isDeleted: false },
+        data: { isDeleted: true },
+      });
+
+      const kDoc = await prisma.knowledgeDocument.create({
+        data: {
+          organizationId: orgId,
+          title: doc.title,
+          category: doc.policyCategory || 'HR_POLICY',
+          contentHash,
+          allowedRoles,
+          embeddingModel,
+          embeddingVersion: '1.0',
+          chunks: {
+            create: chunks.map((c) => ({
+              organizationId: orgId,
+              chunkIndex: c.chunk_index,
+              content: c.content,
+              allowedRoles,
+              embeddingModel,
+            })),
+          },
+        },
+      });
+      await prisma.document.update({ where: { id: doc.id }, data: { aiIndexed: true } });
+      res.json({ indexed: true, knowledgeDocumentId: kDoc.id, chunksCount: chunks.length });
     } catch (err) {
       next(err);
     }

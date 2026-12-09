@@ -170,3 +170,40 @@ def test_leave_assistance_agent_state_machine():
     )
     assert insufficient.state == "FAILED"
     assert insufficient.requires_confirmation is False
+
+
+def test_mid_month_proration_and_payroll_rule():
+    req = PayrollBatchRequest(
+        organization_id="org-1",
+        payroll_run_id="run-mid-1",
+        year=2026,
+        month=12,
+        employees=[
+            EmployeePayrollInput(
+                employee_id="emp-mid-1",
+                employee_code="TN-EMP-0005",
+                full_name="Rahul Synthetic",
+                monthly_ctc=Decimal("37000.00"),
+                eligible_days=Decimal("23"),
+                total_period_days=Decimal("31"),
+                unpaid_leave_days=Decimal("0"),
+                components=[
+                    ComponentInput(code="BASIC", name="Basic Salary", component_type="EARNING", calc_mode="FIXED", amount_or_percent=Decimal("25000.00")),
+                    ComponentInput(code="HRA", name="HRA", component_type="EARNING", calc_mode="PERCENT_OF_BASIC", amount_or_percent=Decimal("40")),
+                    ComponentInput(code="TA", name="Travel Allowance", component_type="EARNING", calc_mode="FIXED", amount_or_percent=Decimal("2000.00")),
+                    ComponentInput(code="PF", name="PF Demo", component_type="DEDUCTION", calc_mode="FIXED", amount_or_percent=Decimal("1800.00")),
+                    ComponentInput(code="PT", name="PT Demo", component_type="DEDUCTION", calc_mode="FIXED", amount_or_percent=Decimal("200.00")),
+                    ComponentInput(code="OT", name="Overtime", component_type="EARNING", calc_mode="PAYROLL_RULE", amount_or_percent=Decimal("0")),
+                ],
+            )
+        ],
+    )
+    res = calculate_batch_payroll(req)
+    assert res.employee_count == 1
+    entry = res.entries[0]
+    assert entry.payable_days == Decimal("23")
+    # 25000*(23/31) + 40% + 2000*(23/31) = 18548.39 + 7419.36 + 1483.87 = 27451.62
+    assert entry.gross_earnings == Decimal("27451.62")
+    assert entry.total_deductions == Decimal("2000.00")
+    assert entry.net_payable == Decimal("25451.62")
+

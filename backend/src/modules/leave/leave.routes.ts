@@ -227,9 +227,14 @@ leaveRouter.get('/balances', async (req: Request, res: Response, next: NextFunct
   try {
     const orgId = req.auth!.orgId!;
     const year = Number(req.query.year) || new Date().getUTCFullYear();
+    const scopeSelf = req.query.scope === 'self';
     const employeeIdQuery = typeof req.query.employeeId === 'string' ? req.query.employeeId : undefined;
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
-    const targetEmployeeId = isHrOrAdmin && employeeIdQuery ? employeeIdQuery : req.auth!.employeeId;
+    const targetEmployeeId = scopeSelf
+      ? req.auth!.employeeId ?? '__none__'
+      : isHrOrAdmin && employeeIdQuery
+      ? employeeIdQuery
+      : req.auth!.employeeId ?? '__none__';
 
     const balances = await prisma.leaveBalance.findMany({
       where: {
@@ -324,12 +329,15 @@ leaveRouter.post(
 leaveRouter.get('/requests', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = req.auth!.orgId!;
+    const scopeSelf = req.query.scope === 'self';
     const isHrOrAdmin = req.auth!.role === Role.COMPANY_ADMIN || req.auth!.role === Role.HR_OFFICER;
     const where: Record<string, unknown> = { organizationId: orgId };
-    if (req.auth!.role === Role.MANAGER) {
-      where.employee = { OR: [{ reportingManagerId: req.auth!.employeeId }, { id: req.auth!.employeeId }] };
+    if (scopeSelf) {
+      where.employeeId = req.auth!.employeeId ?? '__none__';
+    } else if (req.auth!.role === Role.MANAGER) {
+      where.employee = { reportingManagerId: req.auth!.employeeId ?? '__none__' };
     } else if (!isHrOrAdmin) {
-      where.employeeId = req.auth!.employeeId;
+      where.employeeId = req.auth!.employeeId ?? '__none__';
     }
 
     const requests = await prisma.leaveRequest.findMany({

@@ -1,0 +1,199 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { prisma } from '../src/config/prisma';
+import { createApp } from '../src/app';
+import { signAccessToken } from '../src/security/jwt';
+
+const isIsolatedTestDb =
+  (process.env.DATABASE_URL || '').includes('localhost:5433') ||
+  (process.env.DATABASE_URL || '').includes('127.0.0.1:5433');
+
+describe.skipIf(!isIsolatedTestDb)('Security, Personal Workspace Isolation & Payroll Safeguards (Isolated PostgreSQL)', () => {
+  const app = createApp();
+  const createdOrgIds: string[] = [];
+  const createdUserIds: string[] = [];
+
+  beforeAll(async () => {
+    await prisma.$connect();
+  });
+
+  afterAll(async () => {
+    if (createdOrgIds.length > 0) {
+      await prisma.auditLog.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.attendanceCorrection.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.attendanceRecord.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.attendanceEvent.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.payslip.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.payrollEntryComponent.deleteMany({ where: { payrollEntry: { payrollRun: { organizationId: { in: createdOrgIds } } } } });
+      await prisma.payrollEntry.deleteMany({ where: { payrollRun: { organizationId: { in: createdOrgIds } } } });
+      await prisma.payrollRun.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.payrollPeriod.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.employee.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.membership.deleteMany({ where: { organizationId: { in: createdOrgIds } } });
+      await prisma.organization.deleteMany({ where: { id: { in: createdOrgIds } } });
+    }
+    if (createdUserIds.length > 0) {
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
+    await prisma.$disconnect();
+  });
+
+  it('isolates personal attendance, payslips, and cross-tenant resources (PC-023)', async () => {
+    const suffix = Date.now();
+    const orgA = await prisma.organization.create({
+      data: {
+        name: 'Isolation Org A',
+        slug: `iso-a-${suffix}`,
+        employeeCodePrefix: `IA${String(suffix).slice(-3)}`,
+        status: 'ACTIVE',
+      },
+    });
+    const orgB = await prisma.organization.create({
+      data: {
+        name: 'Isolation Org B',
+        slug: `iso-b-${suffix}`,
+        employeeCodePrefix: `IB${String(suffix).slice(-3)}`,
+        status: 'ACTIVE',
+      },
+    });
+    createdOrgIds.push(orgA.id, orgB.id);
+
+    const [rahulUser, nehaUser, orgBUser] = await Promise.all([
+      prisma.user.create({
+        data: { email: `rahul-${suffix}@iso.example`, passwordHash: 'x', fullName: 'Rahul Test', isEmailVerified: true, isActive: true },
+      }),
+      prisma.user.create({
+        data: { email: `neha-${suffix}@iso.example`, passwordHash: 'x', fullName: 'Neha Test', isEmailVerified: true, isActive: true },
+      }),
+      prisma.user.create({
+        data: { email: `other-${suffix}@iso.example`, passwordHash: 'x', fullName: 'OrgB Emp', isEmailVerified: true, isActive: true },
+      }),
+    ]);
+    createdUserIds.push(rahulUser.id, nehaUser.id, orgBUser.id);
+
+    const [rahulMem, nehaMem, orgBMem] = await Promise.all([
+      prisma.membership.create({ data: { userId: rahulUser.id, organizationId: orgA.id, role: 'EMPLOYEE', isActive: true } }),
+      prisma.membership.create({ data: { userId: nehaUser.id, organizationId: orgA.id, role: 'PAYROLL_SPECIALIST', isActive: true } }),
+      prisma.membership.create({ data: { userId: orgBUser.id, organizationId: orgB.id, role: 'EMPLOYEE', isActive: true } }),
+    ]);
+
+    const [rahulEmp, nehaEmp, orgBEmp] = await Promise.all([
+      prisma.employee.create({
+        data: {
+          organizationId: orgA.id,
+          membershipId: rahulMem.id,
+          employeeCode: `${orgA.employeeCodePrefix}-EMP-0001`,
+          employeeSeq: 1,
+          fullName: 'Rahul Test',
+          email: rahulUser.email,
+          joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+          status: 'ACTIVE',
+        },
+      }),
+      prisma.employee.create({
+        data: {
+          organizationId: orgA.id,
+          membershipId: nehaMem.id,
+          employeeCode: `${orgA.employeeCodePrefix}-EMP-0002`,
+          employeeSeq: 2,
+          fullName: 'Neha Test',
+          email: nehaUser.email,
+          joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+          status: 'ACTIVE',
+        },
+      }),
+      prisma.employee.create({
+        data: {
+          organizationId: orgB.id,
+          membershipId: orgBMem.id,
+          employeeCode: `${orgB.employeeCodePrefix}-EMP-0001`,
+          employeeSeq: 1,
+          fullName: 'OrgB Emp',
+          email: orgBUser.email,
+          joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+          status: 'ACTIVE',
+        },
+      }),
+    ]);
+
+    // Create attendance for Rahul in Org A
+    await prisma.attendanceRecord.create({
+      data: {
+        organizationId: orgA.id,
+        employeeId: rahulEmp.id,
+        shiftDate: new Date('2026-12-09T00:00:00.000Z'),
+        checkInUtc: new Date('2026-12-09T17:03:05.000Z'),
+        checkOutUtc: new Date('2026-12-09T17:12:09.000Z'),
+        workedMinutes: 9,
+        status: 'ABSENT',
+      },
+    });
+
+    const nehaToken = signAccessToken({
+      sub: nehaUser.id,
+      email: nehaUser.email,
+      orgId: orgA.id,
+      membershipId: nehaMem.id,
+      employeeId: nehaEmp.id,
+      role: 'PAYROLL_SPECIALIST',
+    });
+
+    // Neha querying ?scope=self MUST NOT see Rahul's attendance
+    const nehaSelfRes = await request(app)
+      .get('/api/v1/attendance/records?scope=self')
+      .set('Cookie', [`pc_access_token=${nehaToken}`]);
+    expect(nehaSelfRes.status).toBe(200);
+    expect(nehaSelfRes.body.records).toEqual([]);
+
+    // Cross-tenant access: OrgB employee cannot view OrgA's Rahul
+    const orgBToken = signAccessToken({
+      sub: orgBUser.id,
+      email: orgBUser.email,
+      orgId: orgB.id,
+      membershipId: orgBMem.id,
+      employeeId: orgBEmp.id,
+      role: 'EMPLOYEE',
+    });
+    const crossTenantRes = await request(app)
+      .get(`/api/v1/employees/${rahulEmp.id}`)
+      .set('Cookie', [`pc_access_token=${orgBToken}`]);
+    expect([403, 404]).toContain(crossTenantRes.status);
+
+    // Empty payroll run cannot be submitted for approval & Payroll Specialist cannot self-approve
+    const period = await prisma.payrollPeriod.create({
+      data: {
+        organizationId: orgA.id,
+        year: 2026,
+        month: 12,
+        startDate: new Date('2026-12-01T00:00:00.000Z'),
+        endDate: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    });
+    const emptyRun = await prisma.payrollRun.create({
+      data: {
+        organizationId: orgA.id,
+        payrollPeriodId: period.id,
+        status: 'CALCULATED',
+        idempotencyKey: `empty-${suffix}`,
+        preparedBy: nehaUser.id,
+        employeeCount: 0,
+      },
+    });
+
+    const csrfRes = await request(app).get('/api/v1/auth/csrf');
+    const csrfToken = csrfRes.body.csrfToken as string;
+    const csrfCookie = (csrfRes.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+
+    const submitEmptyRes = await request(app)
+      .post(`/api/v1/payroll/runs/${emptyRun.id}/submit-review`)
+      .set('Cookie', [`pc_access_token=${nehaToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(submitEmptyRes.status).toBe(400);
+
+    const selfApproveRes = await request(app)
+      .post(`/api/v1/payroll/runs/${emptyRun.id}/approve`)
+      .set('Cookie', [`pc_access_token=${nehaToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(selfApproveRes.status).toBe(403);
+  });
+});

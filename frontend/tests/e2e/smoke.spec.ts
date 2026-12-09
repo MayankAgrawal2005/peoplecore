@@ -83,6 +83,7 @@ test('Super Admin dashboard renders TechNova and all real modules without placeh
 });
 
 test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real data', async ({ page }) => {
+  test.setTimeout(90000);
   const pw = getSeedPassword();
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -109,6 +110,16 @@ test('Company Admin, HR, Manager, Payroll, and Employee dashboards load real dat
     if (c.urlPart === '/dashboard/payroll') {
       await page.getByRole('button', { name: 'Salary Structures' }).click();
       await expect(page.getByRole('button', { name: 'Add Component' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'Payroll Periods' }).click();
+      await expect(page.getByText('Create / Update Payroll Period')).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'Payroll Exceptions' }).click();
+      await expect(page.getByRole('heading', { name: 'Payroll Exceptions' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'Simulated Bank Exports' }).click();
+      await expect(page.getByText('SIMULATION — NO REAL MONEY TRANSFER').first()).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'My Workspace' }).click();
+      await expect(page.getByRole('heading', { name: 'My Workspace & Account Settings' })).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'My Attendance' }).click();
+      await expect(page.getByRole('heading', { name: 'Daily Attendance Punch' })).toBeVisible({ timeout: 10000 });
     }
     if (c.urlPart === '/dashboard/company-admin') {
       await page.screenshot({ path: `${ARTIFACT_DIR}/screenshot-company-admin.png` });

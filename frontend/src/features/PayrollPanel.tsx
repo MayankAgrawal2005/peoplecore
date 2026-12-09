@@ -1,10 +1,55 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { notifyError, notifySuccess } from '@/lib/notify';
-import { Calculator, CheckCircle, FileDown, Plus, Send } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calculator,
+  CalendarRange,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Plus,
+  RefreshCw,
+  Send,
+  Trash2,
+  Users,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiRequest, ApiError } from '@/lib/api';
+import { notifyError, notifySuccess } from '@/lib/notify';
+import {
+  ConfirmModal,
+  EmptyState,
+  ErrorBanner,
+  PageHeader,
+  StatCard,
+  StatusBadge,
+  TableSkeleton,
+} from '@/components/ui/DesignSystem';
+
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+interface PayrollPeriodItem {
+  id: string;
+  name?: string | null;
+  year: number;
+  month: number;
+  startDate: string;
+  endDate: string;
+  cutoffDate?: string | null;
+  payDate?: string | null;
+  prorationMethod: string;
+  status: string;
+  runs?: Array<{ id: string; status: string; totalGross: string; totalNet: string; exceptionCount: number }>;
+}
 
 interface PayrollRun {
   id: string;
@@ -14,68 +59,556 @@ interface PayrollRun {
   totalNet: string;
   employeeCount: number;
   exceptionCount: number;
-  payrollPeriod: { year: number; month: number };
+  payrollPeriod: { id: string; name?: string | null; year: number; month: number; startDate: string; endDate: string };
+  _count?: { entries: number; payslips: number; bankExports: number };
 }
 
-export function PayrollPanel({ canApprove = false }: { canApprove?: boolean }) {
+interface PayrollRunDetail extends PayrollRun {
+  entries: Array<{
+    id: string;
+    eligibleDays: string;
+    payableDays: string;
+    unpaidLeaveDays: string;
+    overtimeHours: string;
+    grossEarnings: string;
+    totalDeductions: string;
+    netPayable: string;
+    hasException: boolean;
+    exceptionReason: string | null;
+    employee: { id: string; employeeCode: string; fullName: string };
+    components: Array<{ id: string; code: string; name: string; componentType: string; amount: string }>;
+  }>;
+  bankExports?: Array<{
+    id: string;
+    exportReference: string;
+    recordCount: number;
+    totalAmount: string;
+    checksum: string;
+    createdAt: string;
+  }>;
+}
+
+interface PayrollOverviewData {
+  totalEligibleEmployees: number;
+  employeesWithSalary: number;
+  employeesMissingSalary: number;
+  estimatedMonthlyPayroll: number;
+  currentPeriod: PayrollPeriodItem | null;
+  latestRun: PayrollRun | null;
+  pendingApprovals: number;
+  unresolvedExceptions: number;
+  publishedPayslips: number;
+  recentRuns: PayrollRun[];
+}
+
+interface PayrollExceptionItem {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string;
+  type: string;
+  severity: 'BLOCKING' | 'WARNING';
+  description: string;
+  recommendedAction: string;
+  status: 'OPEN' | 'RESOLVED';
+}
+
+function getMonthRange(year: number, month: number) {
+  const start = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  return { start, end };
+}
+
+export function PayrollPanel({
+  canApprove = false,
+  section = 'runs',
+}: {
+  canApprove?: boolean;
+  section?: 'overview' | 'periods' | 'runs' | 'exceptions' | 'exports';
+}) {
   const qc = useQueryClient();
   const now = new Date();
   const [year, setYear] = useState(now.getUTCFullYear());
   const [month, setMonth] = useState(now.getUTCMonth() + 1);
+  const defaultRange = getMonthRange(year, month);
 
-  const { data, isLoading } = useQuery({
+  const [periodForm, setPeriodForm] = useState({
+    name: `${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
+    year: now.getUTCFullYear(),
+    month: now.getUTCMonth() + 1,
+    startDate: defaultRange.start,
+    endDate: defaultRange.end,
+    cutoffDate: '',
+    payDate: '',
+    prorationMethod: 'CALENDAR_DAYS',
+    notes: '',
+  });
+  const [deletingPeriod, setDeletingPeriod] = useState<PayrollPeriodItem | null>(null);
+  const [detailRunId, setDetailRunId] = useState<string | null>(null);
+  const [selectedExportRunId, setSelectedExportRunId] = useState<string>('');
+  const [rejectingRunId, setRejectingRunId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const overviewQuery = useQuery({
+    queryKey: ['payroll-overview'],
+    enabled: section === 'overview',
+    queryFn: () => apiRequest<PayrollOverviewData>('/payroll/overview'),
+  });
+
+  const periodsQuery = useQuery({
+    queryKey: ['payroll-periods'],
+    enabled: section === 'periods' || section === 'runs',
+    queryFn: () => apiRequest<{ periods: PayrollPeriodItem[] }>('/payroll/periods'),
+  });
+
+  const runsQuery = useQuery({
     queryKey: ['payroll-runs'],
     queryFn: () => apiRequest<{ runs: PayrollRun[] }>('/payroll/runs'),
   });
 
-  const createRun = useMutation({
+  const exceptionsQuery = useQuery({
+    queryKey: ['payroll-exceptions'],
+    enabled: section === 'exceptions',
+    queryFn: () => apiRequest<{ exceptions: PayrollExceptionItem[] }>('/payroll/exceptions'),
+  });
+
+  const runDetailQuery = useQuery({
+    queryKey: ['payroll-run-detail', detailRunId],
+    enabled: Boolean(detailRunId),
+    queryFn: () => apiRequest<{ run: PayrollRunDetail }>(`/payroll/runs/${detailRunId}`),
+  });
+
+  const createPeriod = useMutation({
     mutationFn: () =>
-      apiRequest('/payroll/runs', {
+      apiRequest('/payroll/periods', {
         method: 'POST',
-        body: JSON.stringify({ year, month }),
+        body: JSON.stringify({
+          ...periodForm,
+          cutoffDate: periodForm.cutoffDate || null,
+          payDate: periodForm.payDate || null,
+          notes: periodForm.notes || null,
+        }),
       }),
     onSuccess: () => {
-      notifySuccess('Payroll period initialized');
-      void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
+      notifySuccess('Payroll period saved');
+      void qc.invalidateQueries({ queryKey: ['payroll-periods'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-overview'] });
     },
-    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Failed to create run'),
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to save period'),
+  });
+
+  const deletePeriod = useMutation({
+    mutationFn: (id: string) => apiRequest(`/payroll/periods/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      notifySuccess('Draft payroll period deleted');
+      setDeletingPeriod(null);
+      void qc.invalidateQueries({ queryKey: ['payroll-periods'] });
+    },
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Cannot delete period'),
+  });
+
+  const createRun = useMutation({
+    mutationFn: ({ y, m }: { y?: number; m?: number } = {}) =>
+      apiRequest('/payroll/runs', {
+        method: 'POST',
+        body: JSON.stringify({
+          year: y ?? year,
+          month: m ?? month,
+          idempotencyKey: `payroll-run-${y ?? year}-${m ?? month}-${Date.now()}`,
+        }),
+      }),
+    onSuccess: () => {
+      notifySuccess('Payroll run created');
+      void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-periods'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-overview'] });
+    },
+    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Unable to create payroll run'),
   });
 
   const runAction = useMutation({
-    mutationFn: ({ id, action, body }: { id: string; action: string; body?: object }) =>
-      apiRequest<{ export?: { csvContent: string; exportReference: string } }>(
-        `/payroll/runs/${id}/${action}`,
-        {
-          method: 'POST',
-          body: body ? JSON.stringify(body) : undefined,
-        }
-      ),
+    mutationFn: ({
+      id,
+      action,
+      reason,
+    }: {
+      id: string;
+      action: 'calculate' | 'submit-review' | 'approve' | 'reject' | 'publish-payslips' | 'bank-export';
+      reason?: string;
+    }) =>
+      apiRequest<Record<string, unknown>>(`/payroll/runs/${id}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify(reason ? { reason } : {}),
+      }),
     onSuccess: (res, vars) => {
-      if (vars.action === 'export-bank-file' && res.export) {
-        const blob = new Blob([res.export.csvContent], { type: 'text/csv;charset=utf-8;' });
+      if (vars.action === 'bank-export' && typeof res.csv === 'string') {
+        const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${res.export.exportReference}.csv`;
+        a.download = `peoplecore-simulated-bank-export-${vars.id}.csv`;
         a.click();
         URL.revokeObjectURL(url);
-        notifySuccess('Simulated bank-file CSV exported');
+        notifySuccess('Simulated bank export CSV downloaded');
       } else {
-        notifySuccess('Payroll status updated');
+        notifySuccess('Payroll action completed');
       }
+      setRejectingRunId(null);
+      setRejectReason('');
       void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-run-detail'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-overview'] });
+      void qc.invalidateQueries({ queryKey: ['payslips'] });
     },
     onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Action failed'),
   });
 
-  const runs = data?.runs ?? [];
+  const runs = runsQuery.data?.runs ?? [];
+  const periods = periodsQuery.data?.periods ?? [];
+  const approvedRuns = useMemo(
+    () => runs.filter((r) => r.status === 'APPROVED' || r.status === 'PUBLISHED' || r.status === 'CLOSED'),
+    [runs]
+  );
 
+  // 1. OVERVIEW SECTION
+  if (section === 'overview') {
+    const ov = overviewQuery.data;
+    const chartData = (ov?.recentRuns ?? []).map((r) => ({
+      name: `${MONTHS[r.payrollPeriod.month - 1]?.slice(0, 3)} ${r.payrollPeriod.year}`,
+      gross: Number(r.totalGross),
+      net: Number(r.totalNet),
+    }));
+
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Payroll Overview"
+          subtitle="Real-time payroll readiness, monthly compensation totals, and processing status."
+        />
+        {overviewQuery.isLoading ? (
+          <TableSkeleton rows={3} cols={4} />
+        ) : overviewQuery.isError ? (
+          <ErrorBanner message="Failed to load payroll overview." onRetry={() => void overviewQuery.refetch()} />
+        ) : (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard label="Eligible Employees" value={ov?.totalEligibleEmployees ?? 0} subtext={`${ov?.employeesWithSalary ?? 0} assigned`} icon={Users} />
+              <StatCard label="Missing Salary Config" value={ov?.employeesMissingSalary ?? 0} tone={ov?.employeesMissingSalary ? 'amber' : 'emerald'} icon={AlertTriangle} />
+              <StatCard label="Estimated Monthly Gross" value={`₹${(ov?.estimatedMonthlyPayroll ?? 0).toLocaleString('en-IN')}`} tone="indigo" icon={Wallet} />
+              <StatCard label="Published Payslips" value={ov?.publishedPayslips ?? 0} subtext={`${ov?.pendingApprovals ?? 0} pending approval`} tone="emerald" icon={CheckCircle2} />
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border bg-[var(--bg-surface)] p-6">
+                <h3 className="font-semibold mb-4">Monthly Gross vs Net Payroll</h3>
+                {chartData.length === 0 ? (
+                  <EmptyState title="No calculated runs yet" description="Calculate a payroll run to view gross vs net trends." />
+                ) : (
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={chartData}>
+                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                        <XAxis dataKey="name" fontSize={12} />
+                        <YAxis fontSize={12} />
+                        <Tooltip />
+                        <Bar dataKey="gross" name="Gross (INR)" fill="#2563EB" radius={[6, 6, 0, 0]} />
+                        <Bar dataKey="net" name="Net (INR)" fill="#059669" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-3">
+                <h3 className="font-semibold">Recent Payroll Runs</h3>
+                {(ov?.recentRuns ?? []).length === 0 ? (
+                  <EmptyState title="No payroll runs" description="Create a payroll period and run to begin." />
+                ) : (
+                  <div className="divide-y">
+                    {ov!.recentRuns.map((r) => (
+                      <div key={r.id} className="py-3 flex items-center justify-between text-sm">
+                        <div>
+                          <p className="font-medium">{MONTHS[r.payrollPeriod.month - 1]} {r.payrollPeriod.year}</p>
+                          <p className="text-xs text-[var(--text-secondary)]">{r.employeeCount} employees • Net ₹{Number(r.totalNet).toLocaleString('en-IN')}</p>
+                        </div>
+                        <StatusBadge status={r.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // 2. DEDICATED PAYROLL PERIODS SECTION
+  if (section === 'periods') {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Payroll Periods"
+          subtitle="Define monthly payroll calendars, attendance cutoff dates, payment dates, and proration rules."
+        />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createPeriod.mutate();
+          }}
+          className="rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4"
+        >
+          <h3 className="font-semibold flex items-center gap-2"><CalendarRange className="h-4 w-4 text-blue-600" /> Create / Update Payroll Period</h3>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Period Name *</label>
+              <input required value={periodForm.name} onChange={(e) => setPeriodForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. December 2026" className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Year *</label>
+              <input
+                type="number"
+                required
+                value={periodForm.year}
+                onChange={(e) => {
+                  const y = Number(e.target.value);
+                  const r = getMonthRange(y, periodForm.month);
+                  setPeriodForm((f) => ({ ...f, year: y, startDate: r.start, endDate: r.end, name: `${MONTHS[f.month - 1]} ${y}` }));
+                }}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Month *</label>
+              <select
+                value={periodForm.month}
+                onChange={(e) => {
+                  const m = Number(e.target.value);
+                  const r = getMonthRange(periodForm.year, m);
+                  setPeriodForm((f) => ({ ...f, month: m, startDate: r.start, endDate: r.end, name: `${MONTHS[m - 1]} ${f.year}` }));
+                }}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              >
+                {MONTHS.map((label, idx) => (
+                  <option key={label} value={idx + 1}>{label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Proration Method</label>
+              <select value={periodForm.prorationMethod} onChange={(e) => setPeriodForm((f) => ({ ...f, prorationMethod: e.target.value }))} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm">
+                <option value="CALENDAR_DAYS">Calendar Days</option>
+                <option value="WORKING_DAYS">Scheduled Working Days</option>
+                <option value="FIXED_30">Fixed 30-Day Denominator</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Period Start Date *</label>
+              <input type="date" required value={periodForm.startDate} onChange={(e) => setPeriodForm((f) => ({ ...f, startDate: e.target.value }))} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Period End Date *</label>
+              <input type="date" required value={periodForm.endDate} onChange={(e) => setPeriodForm((f) => ({ ...f, endDate: e.target.value }))} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Attendance Cutoff Date</label>
+              <input type="date" value={periodForm.cutoffDate} onChange={(e) => setPeriodForm((f) => ({ ...f, cutoffDate: e.target.value }))} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Scheduled Pay Date</label>
+              <input type="date" value={periodForm.payDate} onChange={(e) => setPeriodForm((f) => ({ ...f, payDate: e.target.value }))} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            </div>
+          </div>
+          <button type="submit" disabled={createPeriod.isPending} className="inline-flex items-center gap-2 rounded-xl btn-primary px-5 py-2 text-sm font-semibold">
+            <Plus className="h-4 w-4" /> Save Payroll Period
+          </button>
+        </form>
+
+        {periodsQuery.isLoading ? (
+          <TableSkeleton rows={4} cols={6} />
+        ) : periods.length === 0 ? (
+          <EmptyState title="No payroll periods configured" description="Create a payroll period above to schedule runs." />
+        ) : (
+          <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+                <tr>
+                  <th className="px-4 py-3">Period Name</th>
+                  <th className="px-4 py-3">Date Range</th>
+                  <th className="px-4 py-3">Proration</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {periods.map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-3 font-medium">{p.name || `${MONTHS[p.month - 1]} ${p.year}`}</td>
+                    <td className="px-4 py-3 text-xs">{p.startDate.slice(0, 10)} → {p.endDate.slice(0, 10)}</td>
+                    <td className="px-4 py-3 text-xs">{p.prorationMethod.replace(/_/g, ' ')}</td>
+                    <td className="px-4 py-3"><StatusBadge status={p.status} /></td>
+                    <td className="px-4 py-3">
+                      <div className="flex justify-end gap-2">
+                        {(!p.runs || p.runs.length === 0) && (
+                          <>
+                            <button type="button" onClick={() => createRun.mutate({ y: p.year, m: p.month })} className="rounded-lg btn-primary px-2.5 py-1 text-xs">
+                              Create Run
+                            </button>
+                            <button type="button" onClick={() => setDeletingPeriod(p)} className="inline-flex items-center gap-1 rounded-lg border border-rose-300 px-2.5 py-1 text-xs text-rose-600">
+                              <Trash2 className="h-3 w-3" /> Delete
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {deletingPeriod && (
+          <ConfirmModal
+            open={Boolean(deletingPeriod)}
+            title="Delete Draft Payroll Period?"
+            description={`Delete ${deletingPeriod.name || `${deletingPeriod.year}-${deletingPeriod.month}`}?`}
+            confirmLabel="Delete"
+            destructive
+            onConfirm={() => deletePeriod.mutate(deletingPeriod.id)}
+            onCancel={() => setDeletingPeriod(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 3. PAYROLL EXCEPTIONS SECTION
+  if (section === 'exceptions') {
+    const exceptions = exceptionsQuery.data?.exceptions ?? [];
+    const blocking = exceptions.filter((e) => e.severity === 'BLOCKING').length;
+    const warnings = exceptions.filter((e) => e.severity === 'WARNING').length;
+
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Payroll Exceptions"
+          subtitle="Identify and resolve missing salary assignments, shift gaps, and pending attendance corrections."
+          action={
+            <button type="button" onClick={() => void exceptionsQuery.refetch()} className="inline-flex items-center gap-2 rounded-xl border bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold">
+              <RefreshCw className="h-3.5 w-3.5" /> Revalidate
+            </button>
+          }
+        />
+
+        <div className="grid gap-4 sm:grid-cols-3">
+          <StatCard label="Total Exceptions" value={exceptions.length} icon={AlertTriangle} />
+          <StatCard label="Blocking Exceptions" value={blocking} tone={blocking ? 'rose' : 'emerald'} icon={XCircle} />
+          <StatCard label="Warnings" value={warnings} tone="amber" icon={AlertTriangle} />
+        </div>
+
+        {exceptionsQuery.isLoading ? (
+          <TableSkeleton rows={4} cols={5} />
+        ) : exceptions.length === 0 ? (
+          <EmptyState title="No payroll exceptions detected" description="All active employees are ready for payroll processing." />
+        ) : (
+          <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
+                <tr>
+                  <th className="px-4 py-3">Employee</th>
+                  <th className="px-4 py-3">Type</th>
+                  <th className="px-4 py-3">Severity</th>
+                  <th className="px-4 py-3">Description & Recommended Resolution</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {exceptions.map((ex) => (
+                  <tr key={ex.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-medium">{ex.employeeName}</p>
+                      <p className="text-xs font-mono text-[var(--text-secondary)]">{ex.employeeCode}</p>
+                    </td>
+                    <td className="px-4 py-3 text-xs">{ex.type.replace(/_/g, ' ')}</td>
+                    <td className="px-4 py-3"><StatusBadge status={ex.severity} /></td>
+                    <td className="px-4 py-3">
+                      <p className="text-xs font-medium">{ex.description}</p>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{ex.recommendedAction}</p>
+                    </td>
+                    <td className="px-4 py-3"><StatusBadge status={ex.status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 4. SIMULATED BANK EXPORTS SECTION
+  if (section === 'exports') {
+    const activeExportRun = approvedRuns.find((r) => r.id === selectedExportRunId) || approvedRuns[0];
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Simulated Bank Exports"
+          subtitle="Generate reconciled synthetic beneficiary CSV files for approved payroll runs. SIMULATION — NO REAL MONEY TRANSFER."
+        />
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-medium text-amber-800 dark:text-amber-200">
+          SIMULATION — NO REAL MONEY TRANSFER. These exports contain synthetic beneficiary references for educational reconciliation only.
+        </div>
+
+        {approvedRuns.length === 0 ? (
+          <EmptyState title="No approved payroll runs" description="Approve a calculated payroll run before generating a simulated bank export." />
+        ) : (
+          <div className="rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4">
+            <div className="grid gap-4 sm:grid-cols-3 items-end">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Approved Payroll Run</label>
+                <select
+                  value={activeExportRun?.id || ''}
+                  onChange={(e) => setSelectedExportRunId(e.target.value)}
+                  className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+                >
+                  {approvedRuns.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {MONTHS[r.payrollPeriod.month - 1]} {r.payrollPeriod.year} — ₹{Number(r.totalNet).toLocaleString('en-IN')} ({r.employeeCount} emp)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="text-sm">
+                <span className="text-xs text-[var(--text-secondary)] block">Total Net Payable</span>
+                <strong className="text-lg">₹{Number(activeExportRun?.totalNet ?? 0).toLocaleString('en-IN')}</strong>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={!activeExportRun || runAction.isPending}
+                  onClick={() => activeExportRun && runAction.mutate({ id: activeExportRun.id, action: 'bank-export' })}
+                  className="inline-flex items-center gap-2 rounded-xl btn-primary px-5 py-2.5 text-sm font-semibold"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Generate & Download CSV
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 5. PAYROLL RUNS (DEFAULT + COMPANY ADMIN APPROVALS)
   return (
     <div className="space-y-6">
       {!canApprove && (
         <div className="rounded-2xl border bg-[var(--bg-surface)] p-6 flex flex-wrap items-end gap-4">
           <div>
-            <label className="block text-xs font-medium mb-1">Year</label>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Year *</label>
             <input
               type="number"
               value={year}
@@ -84,128 +617,201 @@ export function PayrollPanel({ canApprove = false }: { canApprove?: boolean }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium mb-1">Month</label>
-            <input
-              type="number"
-              min={1}
-              max={12}
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Month *</label>
+            <select
               value={month}
               onChange={(e) => setMonth(Number(e.target.value))}
-              className="w-24 rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-            />
+              className="w-40 rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+            >
+              {MONTHS.map((label, idx) => (
+                <option key={label} value={idx + 1}>{label}</option>
+              ))}
+            </select>
           </div>
           <button
             type="button"
             disabled={createRun.isPending}
-            onClick={() => createRun.mutate()}
+            onClick={() => createRun.mutate({})}
             className="inline-flex items-center gap-2 rounded-xl btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-60"
           >
             <Plus className="h-4 w-4" />
-            Create Payroll Run
+            {createRun.isPending ? 'Creating...' : 'Create Payroll Run'}
           </button>
         </div>
       )}
 
       <div className="rounded-2xl border bg-[var(--bg-surface)] overflow-hidden">
         <div className="border-b px-6 py-4">
-          <h3 className="font-semibold">Payroll Runs</h3>
+          <h3 className="font-semibold">{canApprove ? 'Payroll Approvals' : 'Payroll Runs'}</h3>
         </div>
-        {isLoading ? (
-          <div className="p-6 text-sm text-[var(--text-secondary)]">Loading payroll runs...</div>
+        {runsQuery.isLoading ? (
+          <TableSkeleton rows={4} cols={6} />
+        ) : runs.length === 0 ? (
+          <EmptyState title="No payroll runs" description="Create a payroll run above to calculate employee salaries." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-[var(--bg-muted)]/60 text-left text-xs uppercase text-[var(--text-secondary)]">
+              <thead className="bg-[var(--bg-elevated)] text-left text-xs uppercase text-[var(--text-secondary)]">
                 <tr>
                   <th className="px-4 py-3">Period</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Employees</th>
                   <th className="px-4 py-3">Gross</th>
                   <th className="px-4 py-3">Net Payable</th>
-                  <th className="px-4 py-3">Actions</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {runs.map((r) => (
-                  <tr key={r.id}>
+                  <tr key={r.id} className="hover:bg-[var(--bg-elevated)]/60">
                     <td className="px-4 py-3 font-medium">
-                      {r.payrollPeriod.year}-{String(r.payrollPeriod.month).padStart(2, '0')}
+                      {MONTHS[r.payrollPeriod.month - 1]} {r.payrollPeriod.year}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className="rounded-full bg-[var(--bg-muted)] px-2.5 py-0.5 text-xs font-semibold">
-                        {r.status}
-                      </span>
-                    </td>
+                    <td className="px-4 py-3"><StatusBadge status={r.status} /></td>
                     <td className="px-4 py-3">{r.employeeCount}</td>
-                    <td className="px-4 py-3">₹{r.totalGross}</td>
-                    <td className="px-4 py-3 font-semibold text-teal-700 dark:text-teal-400">₹{r.totalNet}</td>
-                    <td className="px-4 py-3 flex flex-wrap gap-2">
-                      {!canApprove && ['DRAFT', 'FAILED', 'CALCULATED'].includes(r.status) && (
+                    <td className="px-4 py-3 font-mono">₹{Number(r.totalGross).toLocaleString('en-IN')}</td>
+                    <td className="px-4 py-3 font-mono font-semibold">₹{Number(r.totalNet).toLocaleString('en-IN')}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex justify-end flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => runAction.mutate({ id: r.id, action: 'calculate' })}
-                          className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white"
+                          onClick={() => setDetailRunId(r.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)]"
                         >
-                          <Calculator className="h-3.5 w-3.5" />
-                          Calculate
+                          <Eye className="h-3.5 w-3.5" /> Details
                         </button>
-                      )}
-                      {!canApprove && r.status === 'CALCULATED' && (
-                        <button
-                          type="button"
-                          onClick={() => runAction.mutate({ id: r.id, action: 'submit-review' })}
-                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          Submit for Approval
-                        </button>
-                      )}
-                      {canApprove && r.status === 'UNDER_REVIEW' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            runAction.mutate({ id: r.id, action: 'approve', body: { decision: 'APPROVED' } })
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          <CheckCircle className="h-3.5 w-3.5" />
-                          Approve Run
-                        </button>
-                      )}
-                      {!canApprove && r.status === 'APPROVED' && (
-                        <button
-                          type="button"
-                          onClick={() => runAction.mutate({ id: r.id, action: 'publish' })}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          Publish Payslips
-                        </button>
-                      )}
-                      {!canApprove && ['APPROVED', 'PUBLISHED', 'CLOSED'].includes(r.status) && (
-                        <button
-                          type="button"
-                          onClick={() => runAction.mutate({ id: r.id, action: 'export-bank-file' })}
-                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold"
-                        >
-                          <FileDown className="h-3.5 w-3.5" />
-                          Sim Bank CSV
-                        </button>
-                      )}
+                        {!canApprove && (r.status === 'DRAFT' || r.status === 'CALCULATED' || r.status === 'FAILED') && (
+                          <button
+                            type="button"
+                            disabled={runAction.isPending}
+                            onClick={() => runAction.mutate({ id: r.id, action: 'calculate' })}
+                            className="inline-flex items-center gap-1 rounded-lg btn-primary px-2.5 py-1 text-xs font-medium"
+                          >
+                            <Calculator className="h-3.5 w-3.5" /> {r.status === 'CALCULATED' ? 'Recalculate' : 'Calculate'}
+                          </button>
+                        )}
+                        {!canApprove && r.status === 'CALCULATED' && r.employeeCount > 0 && (
+                          <button
+                            type="button"
+                            disabled={runAction.isPending}
+                            onClick={() => runAction.mutate({ id: r.id, action: 'submit-review' })}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white"
+                          >
+                            <Send className="h-3.5 w-3.5" /> Submit
+                          </button>
+                        )}
+                        {canApprove && r.status === 'UNDER_REVIEW' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={runAction.isPending}
+                              onClick={() => runAction.mutate({ id: r.id, action: 'approve' })}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRejectingRunId(r.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white"
+                            >
+                              <XCircle className="h-3.5 w-3.5" /> Reject
+                            </button>
+                          </>
+                        )}
+                        {!canApprove && r.status === 'APPROVED' && (
+                          <button
+                            type="button"
+                            disabled={runAction.isPending}
+                            onClick={() => runAction.mutate({ id: r.id, action: 'publish-payslips' })}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white"
+                          >
+                            Publish Payslips
+                          </button>
+                        )}
+                        {!canApprove && (r.status === 'APPROVED' || r.status === 'PUBLISHED') && (
+                          <button
+                            type="button"
+                            disabled={runAction.isPending}
+                            onClick={() => runAction.mutate({ id: r.id, action: 'bank-export' })}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)]"
+                          >
+                            <Download className="h-3.5 w-3.5" /> Simulated Bank CSV
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {runs.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-6 text-center text-[var(--text-secondary)]">
-                      No payroll runs created yet.
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Employee-wise Payroll Breakdown Modal */}
+      {detailRunId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-w-4xl w-full max-h-[88vh] overflow-y-auto rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">Employee-Wise Payroll Breakdown</h3>
+              <button type="button" onClick={() => setDetailRunId(null)}><X className="h-5 w-5" /></button>
+            </div>
+            {runDetailQuery.isLoading ? (
+              <TableSkeleton rows={4} cols={6} />
+            ) : runDetailQuery.data?.run ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-[var(--bg-elevated)] text-left uppercase text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="px-3 py-2">Employee</th>
+                      <th className="px-3 py-2">Eligible / Payable</th>
+                      <th className="px-3 py-2">Unpaid Leave</th>
+                      <th className="px-3 py-2">Gross</th>
+                      <th className="px-3 py-2">Deductions</th>
+                      <th className="px-3 py-2">Net Payable</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {runDetailQuery.data.run.entries.map((e) => (
+                      <tr key={e.id}>
+                        <td className="px-3 py-2">
+                          <p className="font-semibold">{e.employee.fullName}</p>
+                          <p className="font-mono text-[var(--text-secondary)]">{e.employee.employeeCode}</p>
+                        </td>
+                        <td className="px-3 py-2">{e.eligibleDays} / {e.payableDays} days</td>
+                        <td className="px-3 py-2">{e.unpaidLeaveDays} days</td>
+                        <td className="px-3 py-2 font-mono">₹{Number(e.grossEarnings).toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2 font-mono text-rose-600">₹{Number(e.totalDeductions).toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2 font-mono font-semibold text-emerald-600">₹{Number(e.netPayable).toLocaleString('en-IN')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {rejectingRunId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runAction.mutate({ id: rejectingRunId, action: 'reject', reason: rejectReason });
+            }}
+            className="max-w-md w-full rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-bold">Reject Payroll Run</h3>
+            <textarea required minLength={5} rows={3} placeholder="Mandatory rejection reason..." value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRejectingRunId(null)} className="rounded-xl border px-4 py-2 text-sm">Cancel</button>
+              <button type="submit" className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white">Confirm Reject</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

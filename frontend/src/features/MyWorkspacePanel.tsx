@@ -43,7 +43,7 @@ interface MyEmployeeProfile {
   shiftAssignments?: Array<{ shift: { name: string; startTimeMinutes: number; endTimeMinutes: number } }>;
 }
 
-export function MyWorkspacePanel({ defaultSection = 'profile' }: { defaultSection?: string }) {
+export function MyWorkspacePanel({ defaultSection = 'profile', hideTabs = false }: { defaultSection?: string; hideTabs?: boolean }) {
   const { user, organization } = useAuth();
   const qc = useQueryClient();
   const [section, setSection] = useState(defaultSection);
@@ -133,27 +133,29 @@ export function MyWorkspacePanel({ defaultSection = 'profile' }: { defaultSectio
         subtitle="Manage your personal profile, self-service attendance, leaves, documents, payslips, and security."
       />
 
-      <div className="flex flex-wrap gap-2">
-        {sections.map((s) => {
-          const Icon = s.icon;
-          const active = section === s.id;
-          return (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setSection(s.id)}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                active
-                  ? 'btn-primary'
-                  : 'border bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {s.label}
-            </button>
-          );
-        })}
-      </div>
+      {!hideTabs && (
+        <div className="flex flex-wrap gap-2">
+          {sections.map((s) => {
+            const Icon = s.icon;
+            const active = section === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSection(s.id)}
+                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                  active
+                    ? 'btn-primary'
+                    : 'border bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {s.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {section === 'profile' && (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -294,8 +296,8 @@ export function MyWorkspacePanel({ defaultSection = 'profile' }: { defaultSectio
       {section === 'attendance' && <AttendancePanel showAll={false} />}
       {section === 'leaves' && <LeavePanel canApprove={false} />}
       {section === 'onboarding' && <OnboardingPanel isHr={false} />}
-      {section === 'documents' && <DocumentsPanel />}
-      {section === 'payslips' && <PayslipsPanel />}
+      {section === 'documents' && <DocumentsPanel scope="self" />}
+      {section === 'payslips' && <PayslipsPanel scope="self" />}
 
       {section === 'security' && (
         <div className="grid gap-6 lg:grid-cols-2">
