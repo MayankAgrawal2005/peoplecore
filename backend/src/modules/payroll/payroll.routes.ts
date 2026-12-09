@@ -1,0 +1,855 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+import { z } from 'zod';
+import { CalcMode, ComponentType, PayrollStatus, Prisma, Role } from '@prisma/client';
+import { prisma } from '../../config/prisma';
+import { env } from '../../config/env';
+import { requireAuth, requirePermission, requireTenant } from '../../middleware/auth';
+import { PERMISSIONS } from '../../security/permissions';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ServiceUnavailableError,
+} from '../../utils/errors';
+import { sha256Json } from '../../utils/crypto';
+import { recordAudit } from '../../services/audit.service';
+
+export const payrollRouter = Router();
+
+payrollRouter.use(requireAuth, requireTenant);
+
+// Salary Components
+payrollRouter.get(
+  '/components',
+  requirePermission(PERMISSIONS.SALARY_READ_ALL),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const components = await prisma.salaryComponent.findMany({
+        where: { organizationId: req.auth!.orgId!, isActive: true },
+        orderBy: { componentType: 'asc' },
+      });
+      res.json({ components });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/components',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const input = z
+        .object({
+          name: z.string().min(2).max(80),
+          code: z.string().min(2).max(24),
+          componentType: z.nativeEnum(ComponentType),
+          calcMode: z.nativeEnum(CalcMode).default(CalcMode.FIXED),
+          defaultValue: z.number().min(0),
+          isTaxableDemo: z.boolean().default(true),
+        })
+        .parse(req.body);
+
+      const component = await prisma.salaryComponent.create({
+        data: {
+          organizationId: req.auth!.orgId!,
+          ...input,
+          code: input.code.trim().toUpperCase(),
+        },
+      });
+      res.status(201).json({ component });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Salary Structures
+payrollRouter.get(
+  '/structures',
+  requirePermission(PERMISSIONS.SALARY_READ_ALL),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const structures = await prisma.salaryStructure.findMany({
+        where: { organizationId: req.auth!.orgId! },
+        include: { items: { include: { salaryComponent: true } } },
+        orderBy: [{ name: 'asc' }, { version: 'desc' }],
+      });
+      res.json({ structures });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/structures',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          name: z.string().min(2).max(100),
+          effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          items: z
+            .array(
+              z.object({
+                salaryComponentId: z.string().min(1),
+                amountOrPercent: z.number().min(0),
+              })
+            )
+            .min(1),
+        })
+        .parse(req.body);
+
+      const latest = await prisma.salaryStructure.findFirst({
+        where: { organizationId: orgId, name: input.name.trim() },
+        orderBy: { version: 'desc' },
+      });
+
+      const structure = await prisma.salaryStructure.create({
+        data: {
+          organizationId: orgId,
+          name: input.name.trim(),
+          version: (latest?.version ?? 0) + 1,
+          effectiveFrom: new Date(`${input.effectiveFrom}T00:00:00.000Z`),
+          items: {
+            create: input.items.map((i) => ({
+              salaryComponentId: i.salaryComponentId,
+              amountOrPercent: i.amountOrPercent,
+            })),
+          },
+        },
+        include: { items: { include: { salaryComponent: true } } },
+      });
+
+      await recordAudit({
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'SALARY_STRUCTURE_CREATED',
+        resourceType: 'SalaryStructure',
+        resourceId: structure.id,
+        requestId: req.requestId,
+        ipAddress: req.ip,
+      });
+
+      res.status(201).json({ structure });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/structures/assign',
+  requirePermission(PERMISSIONS.SALARY_STRUCTURE_MANAGE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          employeeId: z.string().min(1),
+          salaryStructureId: z.string().min(1),
+          monthlyCtc: z.number().positive(),
+          effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        })
+        .parse(req.body);
+
+      const effFrom = new Date(`${input.effectiveFrom}T00:00:00.000Z`);
+      const assigned = await prisma.$transaction(async (tx) => {
+        await tx.employeeSalaryStructure.updateMany({
+          where: { organizationId: orgId, employeeId: input.employeeId, effectiveTo: null },
+          data: { effectiveTo: effFrom },
+        });
+        return tx.employeeSalaryStructure.create({
+          data: {
+            organizationId: orgId,
+            employeeId: input.employeeId,
+            salaryStructureId: input.salaryStructureId,
+            monthlyCtc: input.monthlyCtc,
+            effectiveFrom: effFrom,
+          },
+        });
+      });
+
+      res.status(201).json({ assignment: assigned });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Payroll Periods & Runs
+payrollRouter.get(
+  '/runs',
+  requirePermission(PERMISSIONS.ANALYTICS_PAYROLL_READ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const runs = await prisma.payrollRun.findMany({
+        where: { organizationId: req.auth!.orgId! },
+        include: {
+          payrollPeriod: true,
+          _count: { select: { entries: true, payslips: true, bankExports: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      res.json({ runs });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.get(
+  '/runs/:id',
+  requirePermission(PERMISSIONS.ANALYTICS_PAYROLL_READ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.orgId! },
+        include: {
+          payrollPeriod: true,
+          entries: {
+            include: {
+              employee: { select: { id: true, employeeCode: true, fullName: true } },
+              components: true,
+            },
+          },
+          approvals: true,
+          adjustments: true,
+          bankExports: {
+            select: {
+              id: true,
+              exportReference: true,
+              recordCount: true,
+              totalAmount: true,
+              checksum: true,
+              createdAt: true,
+            },
+          },
+        },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      res.json({ run });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs',
+  requirePermission(PERMISSIONS.PAYROLL_PREPARE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const input = z
+        .object({
+          year: z.number().int().min(2020).max(2100),
+          month: z.number().int().min(1).max(12),
+          idempotencyKey: z.string().min(4).max(120).optional(),
+        })
+        .parse(req.body);
+
+      const idempKey = input.idempotencyKey || `payroll-${orgId}-${input.year}-${input.month}`;
+
+      const existingByKey = await prisma.payrollRun.findUnique({
+        where: { organizationId_idempotencyKey: { organizationId: orgId, idempotencyKey: idempKey } },
+        include: { payrollPeriod: true },
+      });
+      if (existingByKey) {
+        return res.status(200).json({ run: existingByKey, idempotentReplay: true });
+      }
+
+      const startDate = new Date(Date.UTC(input.year, input.month - 1, 1));
+      const endDate = new Date(Date.UTC(input.year, input.month, 0));
+
+      const run = await prisma.$transaction(async (tx) => {
+        const period = await tx.payrollPeriod.upsert({
+          where: { organizationId_year_month: { organizationId: orgId, year: input.year, month: input.month } },
+          create: { organizationId: orgId, year: input.year, month: input.month, startDate, endDate },
+          update: {},
+        });
+
+        const existingRun = await tx.payrollRun.findUnique({
+          where: { organizationId_payrollPeriodId: { organizationId: orgId, payrollPeriodId: period.id } },
+        });
+        if (existingRun) {
+          throw new ConflictError('Payroll for this period has already been processed.');
+        }
+
+        return tx.payrollRun.create({
+          data: {
+            organizationId: orgId,
+            payrollPeriodId: period.id,
+            status: PayrollStatus.DRAFT,
+            idempotencyKey: idempKey,
+            preparedBy: req.auth!.userId,
+          },
+          include: { payrollPeriod: true },
+        });
+      });
+
+      res.status(201).json({ run });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/calculate',
+  requirePermission(PERMISSIONS.PAYROLL_PREPARE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: { payrollPeriod: true, adjustments: true },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+
+      if (run.status !== PayrollStatus.DRAFT && run.status !== PayrollStatus.FAILED && run.status !== PayrollStatus.CALCULATED) {
+        throw new BadRequestError(`Payroll run in status ${run.status} cannot be recalculated.`);
+      }
+
+      // Atomic lock claim to prevent concurrent calculation
+      const claimed = await prisma.payrollRun.updateMany({
+        where: { id: run.id, status: run.status },
+        data: { status: PayrollStatus.VALIDATING },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictError('Payroll calculation is already in progress.');
+      }
+
+      const period = run.payrollPeriod;
+      const eligibleDays = new Date(Date.UTC(period.year, period.month, 0)).getUTCDate();
+      const settings = await prisma.organizationSettings.findUnique({ where: { organizationId: orgId } });
+      const overtimeMultiplier = Number(settings?.overtimeMultiplier ?? 1.5);
+
+      const employees = await prisma.employee.findMany({
+        where: { organizationId: orgId, status: { in: ['ACTIVE', 'ON_NOTICE'] } },
+        include: {
+          salaryStructures: {
+            where: {
+              effectiveFrom: { lte: period.endDate },
+              OR: [{ effectiveTo: null }, { effectiveTo: { gte: period.startDate } }],
+            },
+            include: {
+              salaryStructure: {
+                include: { items: { include: { salaryComponent: true } } },
+              },
+            },
+            orderBy: { effectiveFrom: 'desc' },
+            take: 1,
+          },
+          attendanceRecords: {
+            where: { shiftDate: { gte: period.startDate, lte: period.endDate } },
+          },
+          leaveRequests: {
+            where: {
+              status: 'APPROVED',
+              startDate: { lte: period.endDate },
+              endDate: { gte: period.startDate },
+            },
+            include: { leaveType: true },
+          },
+        },
+      });
+
+      const batchEmployees = employees
+        .filter((e) => e.salaryStructures.length > 0)
+        .map((e) => {
+          const sal = e.salaryStructures[0];
+          const unpaidLeaveDays = e.leaveRequests
+            .filter((lr) => !lr.leaveType.isPaid)
+            .reduce((acc, lr) => acc + Number(lr.daysCount), 0);
+          const overtimeMinutes = e.attendanceRecords.reduce((acc, ar) => acc + ar.overtimeMinutes, 0);
+          const overtimeHours = Math.round((overtimeMinutes / 60) * 100) / 100;
+          const empAdjustments = run.adjustments
+            .filter((a) => a.employeeId === e.id)
+            .map((a) => ({
+              code: a.code,
+              name: a.description,
+              component_type: a.componentType,
+              calc_mode: 'FIXED',
+              amount_or_percent: a.amount.toString(),
+            }));
+
+          return {
+            employee_id: e.id,
+            employee_code: e.employeeCode,
+            full_name: e.fullName,
+            monthly_ctc: sal.monthlyCtc.toString(),
+            eligible_days: eligibleDays.toString(),
+            unpaid_leave_days: unpaidLeaveDays.toString(),
+            overtime_hours: overtimeHours.toString(),
+            overtime_multiplier: overtimeMultiplier.toString(),
+            components: sal.salaryStructure.items.map((i) => ({
+              code: i.salaryComponent.code,
+              name: i.salaryComponent.name,
+              component_type: i.salaryComponent.componentType,
+              calc_mode: i.salaryComponent.calcMode,
+              amount_or_percent: i.amountOrPercent.toString(),
+            })),
+            adjustments: empAdjustments,
+          };
+        });
+
+      const inputHash = sha256Json({ period: { year: period.year, month: period.month }, batchEmployees });
+      if (run.status === PayrollStatus.CALCULATED && run.inputHash === inputHash) {
+        await prisma.payrollRun.update({ where: { id: run.id }, data: { status: PayrollStatus.CALCULATED } });
+        const existing = await prisma.payrollRun.findUnique({
+          where: { id: run.id },
+          include: { entries: { include: { components: true } } },
+        });
+        return res.json({ run: existing, idempotentReplay: true });
+      }
+
+      await prisma.payrollRun.update({
+        where: { id: run.id },
+        data: { status: PayrollStatus.CALCULATING },
+      });
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let pyData: {
+        engine_version: string;
+        total_gross: string;
+        total_deductions: string;
+        total_net: string;
+        employee_count: number;
+        exception_count: number;
+        entries: Array<{
+          employee_id: string;
+          eligible_days: string;
+          payable_days: string;
+          unpaid_leave_days: string;
+          overtime_hours: string;
+          gross_earnings: string;
+          total_deductions: string;
+          net_payable: string;
+          has_exception: boolean;
+          exception_reason: string | null;
+          components: Array<{
+            code: string;
+            name: string;
+            component_type: ComponentType;
+            amount: string;
+          }>;
+        }>;
+      };
+
+      try {
+        const pyRes = await fetch(`${env.PYTHON_SERVICE_URL}/payroll/calculate`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-internal-token': env.INTERNAL_SERVICE_TOKEN,
+          },
+          body: JSON.stringify({
+            organization_id: orgId,
+            payroll_run_id: run.id,
+            year: period.year,
+            month: period.month,
+            employees: batchEmployees,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!pyRes.ok) {
+          throw new Error(`Python payroll engine returned HTTP ${pyRes.status}`);
+        }
+        pyData = (await pyRes.json()) as typeof pyData;
+      } catch (err) {
+        clearTimeout(timer);
+        await prisma.payrollRun.update({
+          where: { id: run.id },
+          data: {
+            status: PayrollStatus.FAILED,
+            failureReason: err instanceof Error ? err.message : 'Python calculation error',
+          },
+        });
+        throw new ServiceUnavailableError('Payroll calculation engine is unavailable. Safe recovery state preserved.');
+      }
+
+      const outputHash = sha256Json(pyData);
+
+      const updatedRun = await prisma.$transaction(async (tx) => {
+        await tx.payrollEntry.deleteMany({ where: { payrollRunId: run.id } });
+        await tx.payrollInputSnapshot.deleteMany({ where: { payrollRunId: run.id } });
+
+        for (const empInput of batchEmployees) {
+          await tx.payrollInputSnapshot.create({
+            data: {
+              payrollRunId: run.id,
+              employeeId: empInput.employee_id,
+              snapshotJson: empInput as unknown as Prisma.InputJsonValue,
+              snapshotHash: sha256Json(empInput),
+            },
+          });
+        }
+
+        for (const entry of pyData.entries) {
+          await tx.payrollEntry.create({
+            data: {
+              payrollRunId: run.id,
+              employeeId: entry.employee_id,
+              eligibleDays: entry.eligible_days,
+              payableDays: entry.payable_days,
+              unpaidLeaveDays: entry.unpaid_leave_days,
+              overtimeHours: entry.overtime_hours,
+              grossEarnings: entry.gross_earnings,
+              totalDeductions: entry.total_deductions,
+              netPayable: entry.net_payable,
+              hasException: entry.has_exception,
+              exceptionReason: entry.exception_reason,
+              components: {
+                create: entry.components.map((c) => ({
+                  code: c.code,
+                  name: c.name,
+                  componentType: c.component_type,
+                  amount: c.amount,
+                })),
+              },
+            },
+          });
+        }
+
+        const revCount = await tx.payrollRunRevision.count({ where: { payrollRunId: run.id } });
+        await tx.payrollRunRevision.create({
+          data: {
+            payrollRunId: run.id,
+            revisionNo: revCount + 1,
+            inputHash,
+            outputHash,
+            summaryJson: {
+              totalGross: pyData.total_gross,
+              totalDeductions: pyData.total_deductions,
+              totalNet: pyData.total_net,
+              employeeCount: pyData.employee_count,
+              exceptionCount: pyData.exception_count,
+            },
+            createdBy: req.auth!.userId,
+          },
+        });
+
+        return tx.payrollRun.update({
+          where: { id: run.id },
+          data: {
+            status: PayrollStatus.CALCULATED,
+            engineVersion: pyData.engine_version,
+            inputHash,
+            outputHash,
+            totalGross: pyData.total_gross,
+            totalDeductions: pyData.total_deductions,
+            totalNet: pyData.total_net,
+            employeeCount: pyData.employee_count,
+            exceptionCount: pyData.exception_count,
+            failureReason: null,
+          },
+          include: { entries: { include: { components: true } } },
+        });
+      });
+
+      await recordAudit({
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'PAYROLL_CALCULATED',
+        resourceType: 'PayrollRun',
+        resourceId: run.id,
+        requestId: req.requestId,
+        ipAddress: req.ip,
+        afterState: {
+          employeeCount: updatedRun.employeeCount,
+          totalNet: updatedRun.totalNet.toString(),
+          inputHash,
+        },
+      });
+
+      res.json({ run: updatedRun });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/submit-review',
+  requirePermission(PERMISSIONS.PAYROLL_PREPARE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.orgId! },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      if (run.status !== PayrollStatus.CALCULATED) {
+        throw new BadRequestError('Only calculated payroll runs can be submitted for approval.');
+      }
+      if (run.exceptionCount > 0) {
+        throw new BadRequestError('Resolve all payroll exceptions before submitting for approval.');
+      }
+
+      const updated = await prisma.payrollRun.update({
+        where: { id: run.id },
+        data: { status: PayrollStatus.UNDER_REVIEW },
+      });
+      res.json({ run: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/approve',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const { decision, comment } = z
+        .object({
+          decision: z.enum(['APPROVED', 'REJECTED']),
+          comment: z.string().max(500).optional(),
+        })
+        .parse(req.body);
+
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      if (run.status !== PayrollStatus.UNDER_REVIEW) {
+        throw new BadRequestError('Payroll run must be UNDER_REVIEW to be approved or rejected.');
+      }
+      if (run.preparedBy === req.auth!.userId) {
+        throw new ForbiddenError('Separation of duties: a payroll preparer cannot approve their own payroll run.');
+      }
+
+      const nextStatus = decision === 'APPROVED' ? PayrollStatus.APPROVED : PayrollStatus.DRAFT;
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.payrollApproval.create({
+          data: {
+            payrollRunId: run.id,
+            approverUserId: req.auth!.userId,
+            decision,
+            comment: comment ?? null,
+          },
+        });
+        return tx.payrollRun.update({
+          where: { id: run.id },
+          data: {
+            status: nextStatus,
+            ...(decision === 'APPROVED'
+              ? { approvedBy: req.auth!.userId, approvedAt: new Date() }
+              : {}),
+          },
+        });
+      });
+
+      await recordAudit({
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: `PAYROLL_${decision}`,
+        resourceType: 'PayrollRun',
+        resourceId: run.id,
+        requestId: req.requestId,
+        ipAddress: req.ip,
+      });
+
+      res.json({ run: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/publish',
+  requirePermission(PERMISSIONS.PAYROLL_PUBLISH),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: {
+          payrollPeriod: true,
+          entries: {
+            include: {
+              employee: {
+                include: { department: true, designation: true },
+              },
+              components: true,
+            },
+          },
+        },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      if (run.status !== PayrollStatus.APPROVED) {
+        throw new BadRequestError('Payroll run must be APPROVED before publishing payslips.');
+      }
+
+      const org = await prisma.organization.findUniqueOrThrow({ where: { id: orgId } });
+
+      const updated = await prisma.$transaction(async (tx) => {
+        for (const entry of run.entries) {
+          const refCode = `PS-${run.payrollPeriod.year}${String(run.payrollPeriod.month).padStart(2, '0')}-${entry.employee.employeeCode}`;
+          await tx.payslip.upsert({
+            where: {
+              organizationId_payrollRunId_employeeId: {
+                organizationId: orgId,
+                payrollRunId: run.id,
+                employeeId: entry.employeeId,
+              },
+            },
+            create: {
+              organizationId: orgId,
+              payrollRunId: run.id,
+              payrollEntryId: entry.id,
+              employeeId: entry.employeeId,
+              referenceCode: refCode,
+              year: run.payrollPeriod.year,
+              month: run.payrollPeriod.month,
+              grossEarnings: entry.grossEarnings,
+              totalDeductions: entry.totalDeductions,
+              netPayable: entry.netPayable,
+              isPublished: true,
+              publishedAt: new Date(),
+              snapshotJson: {
+                organizationName: org.name,
+                employeeName: entry.employee.fullName,
+                employeeCode: entry.employee.employeeCode,
+                department: entry.employee.department?.name ?? 'General',
+                designation: entry.employee.designation?.title ?? 'Staff',
+                year: run.payrollPeriod.year,
+                month: run.payrollPeriod.month,
+                payableDays: entry.payableDays.toString(),
+                eligibleDays: entry.eligibleDays.toString(),
+                grossEarnings: entry.grossEarnings.toString(),
+                totalDeductions: entry.totalDeductions.toString(),
+                netPayable: entry.netPayable.toString(),
+                components: entry.components.map((c) => ({
+                  code: c.code,
+                  name: c.name,
+                  type: c.componentType,
+                  amount: c.amount.toString(),
+                })),
+              },
+            },
+            update: { isPublished: true, publishedAt: new Date() },
+          });
+        }
+
+        // Lock attendance records for the period
+        await tx.attendanceRecord.updateMany({
+          where: {
+            organizationId: orgId,
+            shiftDate: { gte: run.payrollPeriod.startDate, lte: run.payrollPeriod.endDate },
+          },
+          data: { isLockedByPayroll: true },
+        });
+
+        return tx.payrollRun.update({
+          where: { id: run.id },
+          data: { status: PayrollStatus.PUBLISHED, publishedAt: new Date() },
+        });
+      });
+
+      await recordAudit({
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'PAYROLL_PUBLISHED',
+        resourceType: 'PayrollRun',
+        resourceId: run.id,
+        requestId: req.requestId,
+        ipAddress: req.ip,
+      });
+
+      res.json({ run: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/export-bank-file',
+  requirePermission(PERMISSIONS.PAYROLL_PUBLISH),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orgId = req.auth!.orgId!;
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+        include: {
+          payrollPeriod: true,
+          entries: { include: { employee: true } },
+        },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      if (run.status !== PayrollStatus.APPROVED && run.status !== PayrollStatus.PUBLISHED && run.status !== PayrollStatus.CLOSED) {
+        throw new BadRequestError('Bank file export requires an APPROVED or PUBLISHED payroll run.');
+      }
+
+      const exportReference = `SIM-BANK-${run.payrollPeriod.year}${String(run.payrollPeriod.month).padStart(2, '0')}-${Date.now()}`;
+      const lines = [
+        '# SIMULATION / NOT FOR BANK SUBMISSION',
+        `# ExportReference: ${exportReference}, Period: ${run.payrollPeriod.year}-${run.payrollPeriod.month}, GeneratedAt: ${new Date().toISOString()}`,
+        'BeneficiaryRef,EmployeeCode,EmployeeName,Currency,NetPayable,SimulationNotice',
+        ...run.entries.map(
+          (e) =>
+            `SYNTH-${e.employee.employeeCode},${e.employee.employeeCode},"${e.employee.fullName}",INR,${e.netPayable.toString()},SIMULATION_ONLY`
+        ),
+      ];
+      const csvContent = lines.join('\n');
+      const checksum = crypto.createHash('sha256').update(csvContent).digest('hex');
+
+      const record = await prisma.bankFileExport.create({
+        data: {
+          organizationId: orgId,
+          payrollRunId: run.id,
+          exportReference,
+          recordCount: run.entries.length,
+          totalAmount: run.totalNet,
+          checksum,
+          csvContent,
+          generatedBy: req.auth!.userId,
+        },
+      });
+
+      res.status(201).json({ export: record });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+payrollRouter.post(
+  '/runs/:id/close',
+  requirePermission(PERMISSIONS.PAYROLL_PUBLISH),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const run = await prisma.payrollRun.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.orgId! },
+      });
+      if (!run) throw new NotFoundError('Payroll run not found');
+      if (run.status !== PayrollStatus.PUBLISHED) {
+        throw new BadRequestError('Only PUBLISHED payroll runs can be closed.');
+      }
+
+      const updated = await prisma.payrollRun.update({
+        where: { id: run.id },
+        data: { status: PayrollStatus.CLOSED, closedAt: new Date() },
+      });
+      res.json({ run: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
