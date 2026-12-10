@@ -326,4 +326,201 @@ describe.skipIf(!isIsolatedTestDb)('Security, Personal Workspace Isolation & Pay
     const refreshedEmp = await prisma.employee.findUnique({ where: { id: onbEmp.id } });
     expect(refreshedEmp?.status).toBe('ACTIVE');
   });
+
+  it('completes full payroll reject -> recalculate -> resubmit -> approve -> publish -> payslip PDF -> bank CSV workflow', async () => {
+    const suffix = Date.now();
+    const org = await prisma.organization.create({
+      data: {
+        name: 'Payroll Flow Org',
+        slug: `payflow-${suffix}`,
+        employeeCodePrefix: `PF${String(suffix).slice(-3)}`,
+        status: 'ACTIVE',
+      },
+    });
+    createdOrgIds.push(org.id);
+
+    const [adminUser, payrollUser, empUser] = await Promise.all([
+      prisma.user.create({
+        data: { email: `admin-${suffix}@payflow.example`, passwordHash: 'x', fullName: 'Admin One', isEmailVerified: true, isActive: true },
+      }),
+      prisma.user.create({
+        data: { email: `pay-${suffix}@payflow.example`, passwordHash: 'x', fullName: 'Payroll One', isEmailVerified: true, isActive: true },
+      }),
+      prisma.user.create({
+        data: { email: `emp-${suffix}@payflow.example`, passwordHash: 'x', fullName: 'Emp One', isEmailVerified: true, isActive: true },
+      }),
+    ]);
+    createdUserIds.push(adminUser.id, payrollUser.id, empUser.id);
+
+    const [adminMem, payrollMem, empMem] = await Promise.all([
+      prisma.membership.create({ data: { userId: adminUser.id, organizationId: org.id, role: 'COMPANY_ADMIN', isActive: true } }),
+      prisma.membership.create({ data: { userId: payrollUser.id, organizationId: org.id, role: 'PAYROLL_SPECIALIST', isActive: true } }),
+      prisma.membership.create({ data: { userId: empUser.id, organizationId: org.id, role: 'EMPLOYEE', isActive: true } }),
+    ]);
+
+    const emp = await prisma.employee.create({
+      data: {
+        organizationId: org.id,
+        membershipId: empMem.id,
+        employeeCode: `${org.employeeCodePrefix}-EMP-0001`,
+        employeeSeq: 1,
+        fullName: 'Emp One',
+        email: empUser.email,
+        joiningDate: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'ACTIVE',
+      },
+    });
+
+    const period = await prisma.payrollPeriod.create({
+      data: {
+        organizationId: org.id,
+        year: 2026,
+        month: 12,
+        startDate: new Date('2026-12-01T00:00:00.000Z'),
+        endDate: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    });
+
+    const run = await prisma.payrollRun.create({
+      data: {
+        organizationId: org.id,
+        payrollPeriodId: period.id,
+        status: 'UNDER_REVIEW',
+        idempotencyKey: `flow-${suffix}`,
+        preparedBy: payrollUser.id,
+        employeeCount: 1,
+        totalGross: 37000,
+        totalDeductions: 0,
+        totalNet: 37000,
+        exceptionCount: 0,
+        entries: {
+          create: {
+            employeeId: emp.id,
+            eligibleDays: 31,
+            payableDays: 31,
+            unpaidLeaveDays: 0,
+            overtimeHours: 0,
+            grossEarnings: 37000,
+            totalDeductions: 0,
+            netPayable: 37000,
+          },
+        },
+      },
+    });
+
+    const adminToken = signAccessToken({
+      sub: adminUser.id,
+      email: adminUser.email,
+      orgId: org.id,
+      membershipId: adminMem.id,
+      employeeId: null,
+      role: 'COMPANY_ADMIN',
+    });
+    const payrollToken = signAccessToken({
+      sub: payrollUser.id,
+      email: payrollUser.email,
+      orgId: org.id,
+      membershipId: payrollMem.id,
+      employeeId: null,
+      role: 'PAYROLL_SPECIALIST',
+    });
+    const empToken = signAccessToken({
+      sub: empUser.id,
+      email: empUser.email,
+      orgId: org.id,
+      membershipId: empMem.id,
+      employeeId: emp.id,
+      role: 'EMPLOYEE',
+    });
+
+    const csrfRes = await request(app).get('/api/v1/auth/csrf');
+    const csrfToken = csrfRes.body.csrfToken as string;
+    const csrfCookie = (csrfRes.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+
+    // Empty body on approve must return 400
+    const badApprove = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/approve`)
+      .set('Cookie', [`pc_access_token=${adminToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken)
+      .send({});
+    expect(badApprove.status).toBe(400);
+
+    // Reject with reason returns run to DRAFT
+    const rejectRes = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/approve`)
+      .set('Cookie', [`pc_access_token=${adminToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken)
+      .send({ decision: 'REJECTED', comment: 'Recheck December attendance' });
+    expect(rejectRes.status).toBe(200);
+    expect(rejectRes.body.run.status).toBe('DRAFT');
+
+    // Move back to CALCULATED and resubmit
+    await prisma.payrollRun.update({ where: { id: run.id }, data: { status: 'CALCULATED' } });
+    // Ensure emp has active salary structure for submit-review check
+    const comp = await prisma.salaryComponent.create({
+      data: { organizationId: org.id, name: 'Basic', code: 'BASIC', componentType: 'EARNING', calcMode: 'FIXED', defaultValue: 37000 },
+    });
+    const struct = await prisma.salaryStructure.create({
+      data: {
+        organizationId: org.id,
+        name: 'Std',
+        code: 'STD',
+        items: { create: { salaryComponentId: comp.id, amountOrPercent: 37000 } },
+      },
+    });
+    await prisma.employeeSalaryStructure.create({
+      data: {
+        organizationId: org.id,
+        employeeId: emp.id,
+        salaryStructureId: struct.id,
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        monthlyCtc: 37000,
+      },
+    });
+
+    const resubmitRes = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/submit-review`)
+      .set('Cookie', [`pc_access_token=${payrollToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(resubmitRes.status).toBe(200);
+    expect(resubmitRes.body.run.status).toBe('UNDER_REVIEW');
+
+    // Approve with { decision: 'APPROVED' }
+    const approveRes = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/approve`)
+      .set('Cookie', [`pc_access_token=${adminToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken)
+      .send({ decision: 'APPROVED' });
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.run.status).toBe('APPROVED');
+
+    // Publish payslips via /publish
+    const publishRes = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/publish`)
+      .set('Cookie', [`pc_access_token=${payrollToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(publishRes.status).toBe(200);
+    expect(publishRes.body.run.status).toBe('PUBLISHED');
+
+    // Employee views & downloads payslip PDF
+    const listPayslips = await request(app)
+      .get('/api/v1/payslips?scope=self')
+      .set('Cookie', [`pc_access_token=${empToken}`]);
+    expect(listPayslips.status).toBe(200);
+    expect(listPayslips.body.payslips.length).toBe(1);
+
+    const pdfRes = await request(app)
+      .get(`/api/v1/payslips/${listPayslips.body.payslips[0].id}/pdf`)
+      .set('Cookie', [`pc_access_token=${empToken}`]);
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+
+    // Payroll specialist exports simulated bank CSV via /export-bank-file
+    const exportRes = await request(app)
+      .post(`/api/v1/payroll/runs/${run.id}/export-bank-file`)
+      .set('Cookie', [`pc_access_token=${payrollToken}`, csrfCookie])
+      .set('x-csrf-token', csrfToken);
+    expect(exportRes.status).toBe(201);
+    expect(exportRes.body.export.csvContent).toContain('SIMULATION_ONLY');
+  });
 });

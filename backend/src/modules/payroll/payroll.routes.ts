@@ -1204,6 +1204,11 @@ payrollRouter.post(
         })
         .parse(req.body);
 
+      const trimmedComment = comment?.trim();
+      if (decision === 'REJECTED' && (!trimmedComment || trimmedComment.length < 3)) {
+        throw new BadRequestError('A rejection reason of at least 3 characters is required.');
+      }
+
       const run = await prisma.payrollRun.findFirst({
         where: { id: String(req.params.id), organizationId: orgId },
       });
@@ -1214,19 +1219,16 @@ payrollRouter.post(
       if (run.preparedBy === req.auth!.userId) {
         throw new ForbiddenError('Separation of duties: a payroll preparer cannot approve their own payroll run.');
       }
+      if (decision === 'APPROVED' && run.exceptionCount > 0) {
+        throw new BadRequestError(
+          'Cannot approve payroll run with unresolved exceptions. Reject to DRAFT and resolve exceptions first.'
+        );
+      }
 
       const nextStatus = decision === 'APPROVED' ? PayrollStatus.APPROVED : PayrollStatus.DRAFT;
       const updated = await prisma.$transaction(async (tx) => {
-        await tx.payrollApproval.create({
-          data: {
-            payrollRunId: run.id,
-            approverUserId: req.auth!.userId,
-            decision,
-            comment: comment ?? null,
-          },
-        });
-        return tx.payrollRun.update({
-          where: { id: run.id },
+        const claimed = await tx.payrollRun.updateMany({
+          where: { id: run.id, status: PayrollStatus.UNDER_REVIEW },
           data: {
             status: nextStatus,
             ...(decision === 'APPROVED'
@@ -1234,6 +1236,20 @@ payrollRouter.post(
               : {}),
           },
         });
+        if (claimed.count === 0) {
+          throw new ConflictError('Payroll run has already been processed.');
+        }
+
+        await tx.payrollApproval.create({
+          data: {
+            payrollRunId: run.id,
+            approverUserId: req.auth!.userId,
+            decision,
+            comment: trimmedComment ?? null,
+          },
+        });
+
+        return tx.payrollRun.findUniqueOrThrow({ where: { id: run.id } });
       });
 
       await recordAudit({
@@ -1278,10 +1294,21 @@ payrollRouter.post(
       if (run.status !== PayrollStatus.APPROVED) {
         throw new BadRequestError('Payroll run must be APPROVED before publishing payslips.');
       }
+      if (run.exceptionCount > 0) {
+        throw new BadRequestError('Cannot publish payslips for a payroll run with unresolved exceptions.');
+      }
 
       const org = await prisma.organization.findUniqueOrThrow({ where: { id: orgId } });
 
       const updated = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.payrollRun.updateMany({
+          where: { id: run.id, status: PayrollStatus.APPROVED },
+          data: { status: PayrollStatus.PUBLISHED, publishedAt: new Date() },
+        });
+        if (claimed.count === 0) {
+          throw new ConflictError('Payroll run has already been published or is no longer APPROVED.');
+        }
+
         for (const entry of run.entries) {
           const refCode = `PS-${run.payrollPeriod.year}${String(run.payrollPeriod.month).padStart(2, '0')}-${entry.employee.employeeCode}`;
           await tx.payslip.upsert({
@@ -1339,10 +1366,7 @@ payrollRouter.post(
           data: { isLockedByPayroll: true },
         });
 
-        return tx.payrollRun.update({
-          where: { id: run.id },
-          data: { status: PayrollStatus.PUBLISHED, publishedAt: new Date() },
-        });
+        return tx.payrollRun.findUniqueOrThrow({ where: { id: run.id } });
       });
 
       await recordAudit({

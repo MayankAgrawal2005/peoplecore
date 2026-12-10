@@ -78,6 +78,12 @@ interface PayrollRunDetail extends PayrollRun {
     employee: { id: string; employeeCode: string; fullName: string };
     components: Array<{ id: string; code: string; name: string; componentType: string; amount: string }>;
   }>;
+  approvals?: Array<{
+    id: string;
+    decision: string;
+    comment: string | null;
+    decidedAt: string;
+  }>;
   bankExports?: Array<{
     id: string;
     exportReference: string;
@@ -148,6 +154,8 @@ export function PayrollPanel({
   const [selectedExportRunId, setSelectedExportRunId] = useState<string>('');
   const [rejectingRunId, setRejectingRunId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [approvingRun, setApprovingRun] = useState<PayrollRun | null>(null);
+  const [publishingRun, setPublishingRun] = useState<PayrollRun | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: ['payroll-overview'],
@@ -233,34 +241,69 @@ export function PayrollPanel({
       reason,
     }: {
       id: string;
-      action: 'calculate' | 'submit-review' | 'approve' | 'reject' | 'publish-payslips' | 'bank-export';
+      action: 'calculate' | 'submit-review' | 'approve' | 'reject' | 'publish' | 'export-bank-file';
       reason?: string;
-    }) =>
-      apiRequest<Record<string, unknown>>(`/payroll/runs/${id}/${action}`, {
+    }) => {
+      if (action === 'approve') {
+        return apiRequest<Record<string, unknown>>(`/payroll/runs/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ decision: 'APPROVED' }),
+        });
+      }
+      if (action === 'reject') {
+        return apiRequest<Record<string, unknown>>(`/payroll/runs/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ decision: 'REJECTED', comment: reason?.trim() || '' }),
+        });
+      }
+      return apiRequest<Record<string, unknown>>(`/payroll/runs/${id}/${action}`, {
         method: 'POST',
-        body: JSON.stringify(reason ? { reason } : {}),
-      }),
+        body: JSON.stringify({}),
+      });
+    },
     onSuccess: (res, vars) => {
-      if (vars.action === 'bank-export' && typeof res.csv === 'string') {
-        const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `peoplecore-simulated-bank-export-${vars.id}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-        notifySuccess('Simulated bank export CSV downloaded');
+      if (vars.action === 'export-bank-file') {
+        const exp = res.export as { csvContent?: string; exportReference?: string } | undefined;
+        if (typeof exp?.csvContent === 'string') {
+          const blob = new Blob([exp.csvContent], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${exp.exportReference || `peoplecore-simulated-bank-export-${vars.id}`}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+          notifySuccess('Simulated bank export CSV downloaded');
+        } else {
+          notifyError('Bank export completed but no CSV content was returned');
+        }
+      } else if (vars.action === 'approve') {
+        notifySuccess('Payroll run approved');
+      } else if (vars.action === 'reject') {
+        notifySuccess('Payroll run rejected and returned to DRAFT');
+      } else if (vars.action === 'publish') {
+        notifySuccess('Payslips published and attendance locked');
+      } else if (vars.action === 'calculate') {
+        notifySuccess('Payroll run calculated successfully');
+      } else if (vars.action === 'submit-review') {
+        notifySuccess('Payroll run submitted for approval');
       } else {
         notifySuccess('Payroll action completed');
       }
+      setApprovingRun(null);
+      setPublishingRun(null);
       setRejectingRunId(null);
       setRejectReason('');
       void qc.invalidateQueries({ queryKey: ['payroll-runs'] });
       void qc.invalidateQueries({ queryKey: ['payroll-run-detail'] });
       void qc.invalidateQueries({ queryKey: ['payroll-overview'] });
+      void qc.invalidateQueries({ queryKey: ['payroll-exceptions'] });
       void qc.invalidateQueries({ queryKey: ['payslips'] });
     },
-    onError: (err) => notifyError(err instanceof ApiError ? err.message : 'Action failed'),
+    onError: (err) => {
+      setApprovingRun(null);
+      setPublishingRun(null);
+      notifyError(err instanceof ApiError ? err.message : 'Action failed');
+    },
   });
 
   const runs = runsQuery.data?.runs ?? [];
@@ -612,11 +655,13 @@ export function PayrollPanel({
                 <button
                   type="button"
                   disabled={!activeExportRun || runAction.isPending}
-                  onClick={() => activeExportRun && runAction.mutate({ id: activeExportRun.id, action: 'bank-export' })}
-                  className="inline-flex items-center gap-2 rounded-xl btn-primary px-5 py-2.5 text-sm font-semibold"
+                  onClick={() => activeExportRun && runAction.mutate({ id: activeExportRun.id, action: 'export-bank-file' })}
+                  className="inline-flex items-center gap-2 rounded-xl btn-primary px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
                 >
                   <FileSpreadsheet className="h-4 w-4" />
-                  Generate & Download CSV
+                  {runAction.isPending && runAction.variables?.action === 'export-bank-file'
+                    ? 'Generating CSV...'
+                    : 'Generate & Download CSV'}
                 </button>
               </div>
             </div>
@@ -709,9 +754,14 @@ export function PayrollPanel({
                             type="button"
                             disabled={runAction.isPending}
                             onClick={() => runAction.mutate({ id: r.id, action: 'calculate' })}
-                            className="inline-flex items-center gap-1 rounded-lg btn-primary px-2.5 py-1 text-xs font-medium"
+                            className="inline-flex items-center gap-1 rounded-lg btn-primary px-2.5 py-1 text-xs font-medium disabled:opacity-60"
                           >
-                            <Calculator className="h-3.5 w-3.5" /> {r.status === 'CALCULATED' ? 'Recalculate' : 'Calculate'}
+                            <Calculator className="h-3.5 w-3.5" />{' '}
+                            {runAction.isPending && runAction.variables?.id === r.id && runAction.variables?.action === 'calculate'
+                              ? 'Calculating...'
+                              : r.status === 'CALCULATED'
+                                ? 'Recalculate'
+                                : 'Calculate'}
                           </button>
                         )}
                         {!canApprove && r.status === 'CALCULATED' && r.employeeCount > 0 && (
@@ -719,9 +769,12 @@ export function PayrollPanel({
                             type="button"
                             disabled={runAction.isPending}
                             onClick={() => runAction.mutate({ id: r.id, action: 'submit-review' })}
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white"
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
                           >
-                            <Send className="h-3.5 w-3.5" /> Submit
+                            <Send className="h-3.5 w-3.5" />{' '}
+                            {runAction.isPending && runAction.variables?.id === r.id && runAction.variables?.action === 'submit-review'
+                              ? 'Submitting...'
+                              : 'Submit'}
                           </button>
                         )}
                         {canApprove && r.status === 'UNDER_REVIEW' && (
@@ -729,15 +782,19 @@ export function PayrollPanel({
                             <button
                               type="button"
                               disabled={runAction.isPending}
-                              onClick={() => runAction.mutate({ id: r.id, action: 'approve' })}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white"
+                              onClick={() => setApprovingRun(r)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
                             >
-                              <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                              <CheckCircle2 className="h-3.5 w-3.5" />{' '}
+                              {runAction.isPending && runAction.variables?.id === r.id && runAction.variables?.action === 'approve'
+                                ? 'Approving...'
+                                : 'Approve'}
                             </button>
                             <button
                               type="button"
+                              disabled={runAction.isPending}
                               onClick={() => setRejectingRunId(r.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white"
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
                             >
                               <XCircle className="h-3.5 w-3.5" /> Reject
                             </button>
@@ -747,20 +804,25 @@ export function PayrollPanel({
                           <button
                             type="button"
                             disabled={runAction.isPending}
-                            onClick={() => runAction.mutate({ id: r.id, action: 'publish-payslips' })}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white"
+                            onClick={() => setPublishingRun(r)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-60"
                           >
-                            Publish Payslips
+                            {runAction.isPending && runAction.variables?.id === r.id && runAction.variables?.action === 'publish'
+                              ? 'Publishing...'
+                              : 'Publish Payslips'}
                           </button>
                         )}
-                        {!canApprove && (r.status === 'APPROVED' || r.status === 'PUBLISHED') && (
+                        {!canApprove && (r.status === 'APPROVED' || r.status === 'PUBLISHED' || r.status === 'CLOSED') && (
                           <button
                             type="button"
                             disabled={runAction.isPending}
-                            onClick={() => runAction.mutate({ id: r.id, action: 'bank-export' })}
-                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)]"
+                            onClick={() => runAction.mutate({ id: r.id, action: 'export-bank-file' })}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--bg-muted)] disabled:opacity-60"
                           >
-                            <Download className="h-3.5 w-3.5" /> Simulated Bank CSV
+                            <Download className="h-3.5 w-3.5" />{' '}
+                            {runAction.isPending && runAction.variables?.id === r.id && runAction.variables?.action === 'export-bank-file'
+                              ? 'Exporting...'
+                              : 'Simulated Bank CSV'}
                           </button>
                         )}
                       </div>
@@ -802,6 +864,11 @@ export function PayrollPanel({
                         <td className="px-3 py-2">
                           <p className="font-semibold">{e.employee.fullName}</p>
                           <p className="font-mono text-[var(--text-secondary)]">{e.employee.employeeCode}</p>
+                          {e.hasException && (
+                            <p className="mt-0.5 text-[11px] font-medium text-rose-600">
+                              Exception: {e.exceptionReason || 'Review required'}
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-2">{e.eligibleDays} / {e.payableDays} days</td>
                         <td className="px-3 py-2">{e.unpaidLeaveDays} days</td>
@@ -812,10 +879,50 @@ export function PayrollPanel({
                     ))}
                   </tbody>
                 </table>
+                {(runDetailQuery.data.run.approvals?.length ?? 0) > 0 && (
+                  <div className="mt-4 border-t pt-3 space-y-1.5">
+                    <h4 className="text-xs font-semibold uppercase text-[var(--text-secondary)]">Approval &amp; Review History</h4>
+                    {runDetailQuery.data.run.approvals!.map((a) => (
+                      <div key={a.id} className="flex items-center justify-between text-xs rounded-lg bg-[var(--bg-elevated)] px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <StatusBadge status={a.decision} />
+                          {a.comment && <span className="text-[var(--text-secondary)]">{a.comment}</span>}
+                        </div>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {new Date(a.decidedAt).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : null}
           </div>
         </div>
+      )}
+
+      {approvingRun && (
+        <ConfirmModal
+          open={Boolean(approvingRun)}
+          title="Approve Payroll Run?"
+          description={`Approve ${MONTHS[approvingRun.payrollPeriod.month - 1]} ${approvingRun.payrollPeriod.year} payroll for ${approvingRun.employeeCount} employee(s) with total net payable ₹${Number(approvingRun.totalNet).toLocaleString('en-IN')}?`}
+          confirmLabel={runAction.isPending ? 'Approving...' : 'Confirm Approve'}
+          loading={runAction.isPending}
+          onConfirm={() => runAction.mutate({ id: approvingRun.id, action: 'approve' })}
+          onCancel={() => !runAction.isPending && setApprovingRun(null)}
+        />
+      )}
+
+      {publishingRun && (
+        <ConfirmModal
+          open={Boolean(publishingRun)}
+          title="Publish Payslips?"
+          description={`Publish payslips for ${MONTHS[publishingRun.payrollPeriod.month - 1]} ${publishingRun.payrollPeriod.year} (${publishingRun.employeeCount} employee(s)) and lock period attendance records?`}
+          confirmLabel={runAction.isPending ? 'Publishing...' : 'Publish Payslips'}
+          loading={runAction.isPending}
+          onConfirm={() => runAction.mutate({ id: publishingRun.id, action: 'publish' })}
+          onCancel={() => !runAction.isPending && setPublishingRun(null)}
+        />
       )}
 
       {rejectingRunId && (
@@ -823,15 +930,49 @@ export function PayrollPanel({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              runAction.mutate({ id: rejectingRunId, action: 'reject', reason: rejectReason });
+              if (rejectReason.trim().length < 5) {
+                notifyError('Please provide a rejection reason of at least 5 characters.');
+                return;
+              }
+              runAction.mutate({ id: rejectingRunId, action: 'reject', reason: rejectReason.trim() });
             }}
             className="max-w-md w-full rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl"
           >
             <h3 className="font-bold">Reject Payroll Run</h3>
-            <textarea required minLength={5} rows={3} placeholder="Mandatory rejection reason..." value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm" />
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                Rejection Reason *
+              </label>
+              <textarea
+                required
+                minLength={5}
+                maxLength={500}
+                rows={3}
+                placeholder="Explain why this payroll run is being returned to DRAFT..."
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                className="w-full rounded-xl border bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+              />
+            </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRejectingRunId(null)} className="rounded-xl border px-4 py-2 text-sm">Cancel</button>
-              <button type="submit" className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white">Confirm Reject</button>
+              <button
+                type="button"
+                disabled={runAction.isPending}
+                onClick={() => {
+                  setRejectingRunId(null);
+                  setRejectReason('');
+                }}
+                className="rounded-xl border px-4 py-2 text-sm disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={runAction.isPending || rejectReason.trim().length < 5}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {runAction.isPending ? 'Rejecting...' : 'Confirm Reject'}
+              </button>
             </div>
           </form>
         </div>
